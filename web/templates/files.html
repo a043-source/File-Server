@@ -1,0 +1,51 @@
+{{define "files.html"}}
+<!DOCTYPE html>
+<html lang="de">
+<head>
+{{template "head" .}}
+</head>
+<body data-page="files" data-scope="{{.Scope}}" data-can-write="{{if .CanWrite}}true{{else}}false{{end}}">
+{{template "topbar" .}}
+  <main class="container">
+    <div class="page-head">
+      <div>
+        <h1>{{.Title}}</h1>
+        <p class="muted">Klicke auf einen Ordner, um ihn zu öffnen. Klicke auf eine Datei, um sie herunterzuladen.</p>
+      </div>
+    </div>
+
+    {{if not .Username}}
+    <p class="notice">Nur Lesen: Der gemeinsame Ordner ist ohne Anmeldung sichtbar. <a href="/">Melde dich an</a>, um Dateien zu ändern.</p>
+    {{end}}
+
+    <p class="message" data-message role="status" aria-live="polite"></p>
+
+    <section class="card toolbar"{{if not .CanWrite}} hidden{{end}}>
+      <form class="upload-form" data-upload-form>
+        <label for="upload-files">Dateien hochladen</label>
+        <input id="upload-files" name="file" type="file" multiple>
+        <button type="submit" class="button primary">Hochladen</button>
+      </form>
+      <button type="button" class="button" data-new-folder>Neuer Ordner</button>
+    </section>
+
+    <section class="card">
+      <nav class="breadcrumb" aria-label="Pfad" data-breadcrumb></nav>
+      <div class="table-wrap">
+        <table class="file-table" data-file-table>
+          <thead>
+            <tr>
+              <th scope="col">Name</th>
+              <th scope="col">Größe</th>
+              <th scope="col">Geändert</th>
+              <th scope="col">Aktionen</th>
+            </tr>
+          </thead>
+          <tbody data-files></tbody>
+        </table>
+      </div>
+      <p class="empty" data-empty hidden>Dieser Ordner ist leer.</p>
+    </section>
+  </main>
+{{template "foot" .}}
+{{end}}

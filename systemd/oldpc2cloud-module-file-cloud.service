@@ -1,0 +1,18 @@
+[Unit]
+Description=OldPC2Cloud File Cloud
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/var/lib/oldpc2cloud/modules/file-cloud
+ExecStart=/usr/share/oldpc2cloud/modules/file-cloud/bin/file-cloud --config /var/lib/oldpc2cloud/modules/file-cloud/config.json
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/oldpc2cloud/modules/file-cloud
+
+[Install]
+WantedBy=multi-user.target

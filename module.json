@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "id": "file-cloud",
+  "name": "File Cloud",
+  "version": "1.0.0",
+  "description": "Gemeinsamer Ordner fuer alle und ein privater Ordner fuer jede Person.",
+  "maintainer": "a043-source",
+  "compatibility": {
+    "architectures": ["amd64"],
+    "min_oldpc2cloud": "0.1.0"
+  },
+  "dependencies": [],
+  "config_defaults": "defaults.json"
+}

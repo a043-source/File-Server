@@ -1,0 +1,30 @@
+{{define "setup.html"}}
+<!DOCTYPE html>
+<html lang="de">
+<head>
+{{template "head" .}}
+</head>
+<body data-page="setup">
+  <main class="auth-wrap">
+    <section class="card auth-card">
+      <h1>Ersten Administrator anlegen</h1>
+      <p class="muted">Es gibt noch keine Benutzer. Lege jetzt den ersten Administrator an. Diese Person kann danach Benutzer verwalten.</p>
+      <p class="message" data-message role="status" aria-live="polite"></p>
+      <form data-form="setup" class="stack">
+        <label for="setup-username">Benutzername</label>
+        <input id="setup-username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" minlength="2" maxlength="32" required>
+        <p class="hint">2 bis 32 Zeichen: Kleinbuchstaben, Ziffern, Bindestrich, Unterstrich oder Punkt. Nicht mit einem Punkt beginnen.</p>
+
+        <label for="setup-password">Passwort</label>
+        <input id="setup-password" name="password" type="password" autocomplete="new-password" minlength="8" maxlength="72" required>
+        <p class="hint">Mindestens 8 Zeichen.</p>
+
+        <label for="setup-password2">Passwort wiederholen</label>
+        <input id="setup-password2" name="password2" type="password" autocomplete="new-password" minlength="8" maxlength="72" required>
+
+        <button type="submit" class="button primary">Administrator anlegen</button>
+      </form>
+    </section>
+  </main>
+{{template "foot" .}}
+{{end}}

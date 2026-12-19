@@ -1,0 +1,101 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Quelltext auschecken
+        uses: actions/checkout@v4
+
+      - name: Go 1.24 einrichten
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Version und Tag prüfen
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(python3 -c 'import json; print(json.load(open("module.json"))["version"])')"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            tag="${GITHUB_REF_NAME}"
+          else
+            tag="v${version}"
+          fi
+          if [ "${tag}" != "v${version}" ]; then
+            echo "Tag ${tag} passt nicht zu module.json (${version})." >&2
+            exit 1
+          fi
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+
+      - name: Prüfen
+        run: |
+          go vet ./...
+          go test ./...
+
+      - name: Linux-amd64-Binary bauen
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: amd64
+        run: go build -trimpath -ldflags "-s -w" -o file-cloud .
+
+      - name: Modul-Paket und SHA-256 bauen
+        id: package
+        shell: bash
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          stage="$(mktemp -d)"
+          files=()
+          for f in module.json defaults.json file-cloud README.md; do
+            cp "$f" "$stage/"
+            files+=("$f")
+          done
+          # Der Installator macht nur Dateien unter bin/ oder scripts/ (und .sh)
+          # ausführbar. Deshalb liegt das gestartete Binary unter bin/.
+          # Zusätzlich liegt eine Kopie auf der obersten Ebene (Vorgabe für das Paket).
+          install -d "$stage/bin"
+          cp file-cloud "$stage/bin/file-cloud"
+          files+=("bin")
+          cp systemd/oldpc2cloud-module-file-cloud.service "$stage/"
+          files+=("oldpc2cloud-module-file-cloud.service")
+          if [ -f LICENSE ]; then
+            cp LICENSE "$stage/"
+            files+=("LICENSE")
+          fi
+          mkdir -p dist
+          tar --sort=name --owner=0 --group=0 --numeric-owner \
+            -czf "dist/file-cloud-${TAG}.tar.gz" -C "$stage" "${files[@]}"
+          (cd dist && sha256sum "file-cloud-${TAG}.tar.gz" > "file-cloud-${TAG}.tar.gz.sha256")
+          echo "asset=dist/file-cloud-${TAG}.tar.gz" >> "${GITHUB_OUTPUT}"
+          echo "sha=dist/file-cloud-${TAG}.tar.gz.sha256" >> "${GITHUB_OUTPUT}"
+          ls -lh dist
+
+      - name: GitHub Release anlegen
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: File Cloud ${{ steps.version.outputs.tag }}
+          body: |
+            File Cloud ${{ steps.version.outputs.tag }}
+
+            Gemeinsamer Ordner und private Ordner für OldPC2Cloud.
+            Enthält das Linux-amd64-Binary, module.json, defaults.json, die systemd-Einheit und das README.
+          draft: false
+          prerelease: false
+          files: |
+            ${{ steps.package.outputs.asset }}
+            ${{ steps.package.outputs.sha }}

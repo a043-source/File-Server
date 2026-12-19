@@ -1,0 +1,7 @@
+{
+  "listen_addr": ":8080",
+  "data_dir": "",
+  "max_upload_mb": 200,
+  "public_read_only": false,
+  "admin_can_see_private": true
+}

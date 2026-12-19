@@ -1,0 +1,16 @@
+{{define "error.html"}}
+<!DOCTYPE html>
+<html lang="de">
+<head>
+{{template "head" .}}
+</head>
+<body data-page="error">
+  <main class="auth-wrap">
+    <section class="card auth-card">
+      <h1>{{.Title}}</h1>
+      <p class="error-block">{{.Message}}</p>
+      <p><a href="/">Zur Startseite</a></p>
+    </section>
+  </main>
+{{template "foot" .}}
+{{end}}

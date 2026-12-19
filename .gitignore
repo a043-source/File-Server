@@ -1,0 +1,6 @@
+/file-cloud
+/file-cloud.exe
+/dist/
+/data/
+/config.json
+*.test

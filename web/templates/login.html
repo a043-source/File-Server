@@ -1,0 +1,28 @@
+{{define "login.html"}}
+<!DOCTYPE html>
+<html lang="de">
+<head>
+{{template "head" .}}
+</head>
+<body data-page="login">
+  <main class="auth-wrap">
+    <section class="card auth-card">
+      <h1>File Cloud</h1>
+      <p class="muted">Melde dich an, um deine Dateien zu sehen.</p>
+      <p class="message" data-message role="status" aria-live="polite"></p>
+      <form data-form="login" class="stack">
+        <label for="login-username">Benutzername</label>
+        <input id="login-username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+
+        <label for="login-password">Passwort</label>
+        <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+
+        <button type="submit" class="button primary">Anmelden</button>
+      </form>
+      {{if .PublicReadOnly}}
+      <p class="hint"><a href="/files?scope=shared">Gemeinsamen Ordner ohne Anmeldung ansehen</a></p>
+      {{end}}
+    </section>
+  </main>
+{{template "foot" .}}
+{{end}}

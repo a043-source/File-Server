@@ -1,0 +1,33 @@
+{{define "head"}}
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{.CSRF}}">
+  <title>{{.Title}} – File Cloud</title>
+  <link rel="stylesheet" href="/static/app.css">
+{{end}}
+
+{{define "topbar"}}
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="/">File Cloud</a>
+      {{if .Username}}
+      <nav class="nav" aria-label="Hauptnavigation">
+        <a href="/">Übersicht</a>
+        {{if .IsAdmin}}<a href="/admin">Verwaltung</a>{{end}}
+      </nav>
+      <div class="account">
+        <span class="who">{{.Username}}</span>
+        <button type="button" class="button secondary small" data-logout>Abmelden</button>
+      </div>
+      {{else}}
+      <div class="account"><a href="/">Anmelden</a></div>
+      {{end}}
+    </div>
+  </header>
+{{end}}
+
+{{define "foot"}}
+  <script src="/static/app.js" defer></script>
+</body>
+</html>
+{{end}}
