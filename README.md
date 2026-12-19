@@ -190,7 +190,7 @@ Das Linux-Binary ist statisch und läuft auf Debian amd64. Abhängigkeiten: nur 
 
 ## Veröffentlichen und im App Store installieren
 
-Das Repository liegt unter `https://github.com/a043-source/File-Server` (Topics `module-os` und `oldpc2cloud`). Version 1.0.0 wurde als Release `v1.0.0` veröffentlicht. Die Änderungen für 1.0.1 (Standard-Port 80, Hinweis in der Beschreibung) sind lokal und noch nicht committet oder gepusht. So veröffentlichst du 1.0.1:
+Das Repository liegt unter `https://github.com/a043-source/File-Server` (Topics `module-os` und `oldpc2cloud`). Version 1.0.0 wurde als Release `v1.0.0` veröffentlicht. Version 1.0.1 verwendet standardmäßig Port 80 und enthält einen Hinweis dazu in der Beschreibung. Version 1.0.2 bringt das neue Design (Dateiliste mit persönlichem Ordner oben). Version 1.0.3 verhindert, dass der Browser altes CSS/JS aus dem Cache lädt. So veröffentlichst du eine neue Version:
 
 1. Die Topics `module-os` und `oldpc2cloud` müssen im Repository gesetzt sein.
 2. Lokal im Projektordner:
