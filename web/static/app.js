@@ -170,8 +170,16 @@
 
     var scope = document.body.dataset.scope || "shared";
     var canWrite = document.body.dataset.canWrite === "true";
+    var isStart = document.body.dataset.start === "true";
+    var myFolder = document.body.dataset.myFolder || "";
+    var myLabel = document.body.dataset.myLabel || "";
     var params = new URLSearchParams(window.location.search);
     var currentPath = params.get("path") || "";
+
+    // listScope und listPath sagen, welcher Ordner gerade in der Liste steht.
+    // Auf der Startseite ist das der gemeinsame Ordner, auch in Unterordnern.
+    var listScope = isStart ? "shared" : scope;
+    var listPath = currentPath;
 
     function filesUrl(p) {
       var q = new URLSearchParams();
@@ -182,15 +190,127 @@
       return "/files?" + q.toString();
     }
 
-    function downloadUrl(p) {
+    function downloadUrl(p, forScope) {
       var q = new URLSearchParams();
-      q.set("scope", scope);
+      q.set("scope", forScope || listScope);
       q.set("path", p);
       return "/api/download?" + q.toString();
     }
 
     function fullPath(name) {
-      return currentPath ? currentPath + "/" + name : name;
+      return listPath ? listPath + "/" + name : name;
+    }
+
+    function makeActions(entry, entryPath, entryScope, opts) {
+      var actions = opts || {};
+      var wrap = document.createElement("span");
+      wrap.className = "entry-actions";
+      if (entry.is_dir && !actions.noOpen) {
+        var open = document.createElement("a");
+        open.className = "button small";
+        open.href = filesUrl(entryPath);
+        open.textContent = "Öffnen";
+        wrap.appendChild(open);
+      } else if (!entry.is_dir) {
+        var dl = document.createElement("a");
+        dl.className = "button small";
+        dl.href = downloadUrl(entryPath, entryScope);
+        dl.setAttribute("download", entry.name);
+        dl.textContent = "Herunterladen";
+        wrap.appendChild(dl);
+      }
+      if (!canWrite || actions.noEdit) {
+        return wrap;
+      }
+
+      var renameBtn = document.createElement("button");
+      renameBtn.type = "button";
+      renameBtn.className = "button small";
+      renameBtn.textContent = "Umbenennen";
+      renameBtn.addEventListener("click", async function () {
+        var raw = window.prompt('Neuer Name für "' + entry.name + '":', entry.name);
+        if (raw === null) {
+          return;
+        }
+        var newName = raw.trim();
+        if (!newName || newName === entry.name) {
+          return;
+        }
+        renameBtn.disabled = true;
+        try {
+          await api("/api/rename", {
+            method: "POST",
+            body: { scope: entryScope, path: entryPath, new_name: newName }
+          });
+          showMessage("Der Name wurde geändert.", "ok");
+          renameBtn.disabled = false;
+          await load();
+        } catch (err) {
+          showMessage(err.message, "error");
+          renameBtn.disabled = false;
+        }
+      });
+      wrap.appendChild(renameBtn);
+
+      var deleteBtn = document.createElement("button");
+      deleteBtn.type = "button";
+      deleteBtn.className = "button danger small";
+      deleteBtn.textContent = "Löschen";
+      deleteBtn.addEventListener("click", async function () {
+        var extra = entry.is_dir ? " Der Ordner und sein ganzer Inhalt werden gelöscht." : "";
+        if (!window.confirm('"' + entry.name + '" wirklich löschen?' + extra)) {
+          return;
+        }
+        deleteBtn.disabled = true;
+        try {
+          await api("/api/delete", {
+            method: "POST",
+            body: { scope: entryScope, path: entryPath }
+          });
+          showMessage("Wurde gelöscht.", "ok");
+          deleteBtn.disabled = false;
+          await load();
+        } catch (err) {
+          showMessage(err.message, "error");
+          deleteBtn.disabled = false;
+        }
+      });
+      wrap.appendChild(deleteBtn);
+      return wrap;
+    }
+
+    function renderMyFolder(entries) {
+      var list = document.querySelector("[data-my-files]");
+      if (!list) {
+        return;
+      }
+      var empty = document.querySelector("[data-my-empty]");
+      list.textContent = "";
+      if (empty) {
+        empty.hidden = entries.length !== 0;
+      }
+      list.hidden = entries.length === 0;
+      entries.forEach(function (entry) {
+        var li = document.createElement("li");
+        var link = document.createElement("a");
+        link.className = "entry-name";
+        link.href = downloadUrl(entry.name, myFolder);
+        link.setAttribute("download", entry.name);
+        var kind = document.createElement("span");
+        kind.className = "entry-kind";
+        kind.textContent = entry.is_dir ? "Ordner" : "Datei";
+        var nameText = document.createElement("span");
+        nameText.textContent = entry.name + (entry.is_dir ? "/" : "");
+        link.appendChild(kind);
+        link.appendChild(nameText);
+        li.appendChild(link);
+        var meta = document.createElement("span");
+        meta.className = "entry-meta";
+        meta.textContent = entry.is_dir ? "" : formatSize(entry.size);
+        li.appendChild(meta);
+        li.appendChild(makeActions(entry, entry.name, myFolder, { noOpen: true, noEdit: true }));
+        list.appendChild(li);
+      });
     }
 
     function renderBreadcrumb() {
@@ -200,7 +320,7 @@
       rootLink.textContent = "Start";
       crumb.appendChild(rootLink);
 
-      var parts = currentPath.split("/").filter(function (part) {
+      var parts = listPath.split("/").filter(function (part) {
         return part !== "";
       });
       var acc = "";
@@ -233,7 +353,7 @@
         if (entry.is_dir) {
           nameLink.href = filesUrl(entryPath);
         } else {
-          nameLink.href = downloadUrl(entryPath);
+          nameLink.href = downloadUrl(entryPath, listScope);
           nameLink.setAttribute("download", entry.name);
         }
         var kind = document.createElement("span");
@@ -256,78 +376,7 @@
 
         var actionsTd = document.createElement("td");
         actionsTd.className = "actions";
-
-        if (entry.is_dir) {
-          var open = document.createElement("a");
-          open.className = "button small";
-          open.href = filesUrl(entryPath);
-          open.textContent = "Öffnen";
-          actionsTd.appendChild(open);
-        } else {
-          var dl = document.createElement("a");
-          dl.className = "button small";
-          dl.href = downloadUrl(entryPath);
-          dl.setAttribute("download", entry.name);
-          dl.textContent = "Herunterladen";
-          actionsTd.appendChild(dl);
-        }
-
-        if (canWrite) {
-          var renameBtn = document.createElement("button");
-          renameBtn.type = "button";
-          renameBtn.className = "button small";
-          renameBtn.textContent = "Umbenennen";
-          renameBtn.addEventListener("click", async function () {
-            var raw = window.prompt('Neuer Name für "' + entry.name + '":', entry.name);
-            if (raw === null) {
-              return;
-            }
-            var newName = raw.trim();
-            if (!newName || newName === entry.name) {
-              return;
-            }
-            renameBtn.disabled = true;
-            try {
-              await api("/api/rename", {
-                method: "POST",
-                body: { scope: scope, path: entryPath, new_name: newName }
-              });
-              showMessage("Der Name wurde geändert.", "ok");
-              renameBtn.disabled = false;
-              await load();
-            } catch (err) {
-              showMessage(err.message, "error");
-              renameBtn.disabled = false;
-            }
-          });
-          actionsTd.appendChild(renameBtn);
-
-          var deleteBtn = document.createElement("button");
-          deleteBtn.type = "button";
-          deleteBtn.className = "button danger small";
-          deleteBtn.textContent = "Löschen";
-          deleteBtn.addEventListener("click", async function () {
-            var extra = entry.is_dir ? " Der Ordner und sein ganzer Inhalt werden gelöscht." : "";
-            if (!window.confirm('"' + entry.name + '" wirklich löschen?' + extra)) {
-              return;
-            }
-            deleteBtn.disabled = true;
-            try {
-              await api("/api/delete", {
-                method: "POST",
-                body: { scope: scope, path: entryPath }
-              });
-              showMessage("Wurde gelöscht.", "ok");
-              deleteBtn.disabled = false;
-              await load();
-            } catch (err) {
-              showMessage(err.message, "error");
-              deleteBtn.disabled = false;
-            }
-          });
-          actionsTd.appendChild(deleteBtn);
-        }
-
+        actionsTd.appendChild(makeActions(entry, entryPath, scope, {}));
         tr.appendChild(actionsTd);
         tbody.appendChild(tr);
       });
@@ -346,12 +395,25 @@
       tbody.appendChild(loadingRow);
 
       try {
-        var url = "/api/files?scope=" + encodeURIComponent(scope) + "&path=" + encodeURIComponent(currentPath);
+        var url = "/api/files?scope=" + encodeURIComponent(listScope) + "&path=" + encodeURIComponent(listPath);
         var entries = await api(url);
         if (!Array.isArray(entries)) {
           throw new Error("Die Dateiliste konnte nicht gelesen werden.");
         }
         renderEntries(entries);
+        if (myFolder) {
+          try {
+            var mine = await api("/api/files?scope=" + encodeURIComponent(myFolder) + "&path=");
+            renderMyFolder(Array.isArray(mine) ? mine : []);
+          } catch (err) {
+            if (err && err.status === 403) {
+              // Admin darf fremde private Ordner nicht sehen.
+              renderMyFolder([]);
+            } else {
+              showMessage(err.message, "error");
+            }
+          }
+        }
       } catch (err) {
         tbody.textContent = "";
         table.hidden = true;
@@ -380,7 +442,7 @@
         showMessage("Lade hoch …", "");
         try {
           var res = await api(
-            "/api/upload?scope=" + encodeURIComponent(scope) + "&path=" + encodeURIComponent(currentPath),
+            "/api/upload?scope=" + encodeURIComponent(listScope) + "&path=" + encodeURIComponent(listPath),
             { method: "POST", formData: formData }
           );
           var count = res && typeof res.count === "number" ? res.count : fileCount;
@@ -414,7 +476,7 @@
         try {
           await api("/api/mkdir", {
             method: "POST",
-            body: { scope: scope, path: currentPath, name: name }
+            body: { scope: listScope, path: listPath, name: name }
           });
           showMessage("Der Ordner wurde angelegt.", "ok");
           newFolderBtn.disabled = false;

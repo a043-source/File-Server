@@ -372,6 +372,59 @@ a:focus-visible {
   text-align: center;
 }
 
+.my-folder {
+  border-left: 4px solid var(--accent);
+}
+
+.my-folder-title {
+  margin-bottom: 0.15rem;
+  font-size: 1.25rem;
+}
+
+.my-folder-sub {
+  margin: 0 0 0.75rem;
+  font-size: 0.9rem;
+}
+
+.list-heading {
+  margin: 1.5rem 0 0.6rem;
+}
+
+.file-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.file-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  padding: 0.55rem 0;
+  border-bottom: 1px solid #e5e8ec;
+}
+
+.file-list li:last-child {
+  border-bottom: none;
+}
+
+.file-list .entry-name {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.entry-meta {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.entry-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
 .admin-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));

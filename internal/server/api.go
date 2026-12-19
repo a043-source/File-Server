@@ -217,6 +217,11 @@ func (s *Server) requireAdmin(w http.ResponseWriter, r *http.Request, cfg config
 }
 
 func (s *Server) apiFiles(w http.ResponseWriter, r *http.Request) {
+	s.serveFileList(w, r, r.URL.Query().Get("scope"), r.URL.Query().Get("path"))
+}
+
+// serveFileList liefert die Einträge eines Ordners als JSON.
+func (s *Server) serveFileList(w http.ResponseWriter, r *http.Request, scope, path string) {
 	if r.Method != http.MethodGet {
 		methodNotAllowed(w, http.MethodGet)
 		return
@@ -226,13 +231,12 @@ func (s *Server) apiFiles(w http.ResponseWriter, r *http.Request) {
 	if u, _, _, ok := s.authenticate(r, cfg); ok {
 		actor = &u
 	}
-	q := r.URL.Query()
-	access, e := s.resolveScope(cfg, actor, q.Get("scope"), false)
+	access, e := s.resolveScope(cfg, actor, scope, false)
 	if e != nil {
 		s.writeHTTPErr(w, e)
 		return
 	}
-	entries, err := storage.List(access.root, q.Get("path"))
+	entries, err := storage.List(access.root, path)
 	if err != nil {
 		s.storageError(w, err)
 		return

@@ -17,6 +17,10 @@ type pageData struct {
 	Scope          string
 	CanWrite       bool
 	Message        string
+	// Start blendet oben den eigenen Ordner ein, MyFolder ist dessen Bereich.
+	Start         bool
+	MyFolder      string
+	MyFolderLabel string
 }
 
 func (s *Server) render(w http.ResponseWriter, status int, name string, data pageData) {
@@ -60,12 +64,17 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	s.render(w, http.StatusOK, "overview.html", pageData{
-		Title:          "Übersicht",
+	s.render(w, http.StatusOK, "files.html", pageData{
+		Title:          "Meine Dateien",
 		Username:       u.Username,
 		IsAdmin:        u.Role == users.RoleAdmin,
 		CSRF:           sess.CSRF,
 		PublicReadOnly: cfg.PublicReadOnly,
+		Scope:          "shared",
+		Start:          true,
+		MyFolder:       "private",
+		MyFolderLabel:  u.Username,
+		CanWrite:       true,
 	})
 }
 
@@ -113,6 +122,18 @@ func (s *Server) handleFilesPage(w http.ResponseWriter, r *http.Request) {
 	if actor != nil {
 		data.Username = actor.Username
 		data.IsAdmin = actor.Role == users.RoleAdmin
+		// Auf der eigenen Seite bekommt die Person oben ihren Ordner mit dem privaten Zeug.
+		if access.scope == "shared" {
+			data.Start = true
+			data.MyFolder = "private"
+			data.MyFolderLabel = actor.Username
+		}
+		if access.scope == "user:"+actor.Username {
+			data.MyFolderLabel = actor.Username
+		}
+	}
+	if data.MyFolderLabel == "" {
+		data.MyFolderLabel = access.targetUser
 	}
 	s.render(w, http.StatusOK, "files.html", data)
 }

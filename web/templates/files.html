@@ -4,13 +4,17 @@
 <head>
 {{template "head" .}}
 </head>
-<body data-page="files" data-scope="{{.Scope}}" data-can-write="{{if .CanWrite}}true{{else}}false{{end}}">
+<body data-page="files" data-scope="{{.Scope}}" data-can-write="{{if .CanWrite}}true{{else}}false{{end}}"{{if .Start}} data-start="true"{{end}}{{if .MyFolder}} data-my-folder="{{.MyFolder}}" data-my-label="{{.MyFolderLabel}}"{{end}}>
 {{template "topbar" .}}
   <main class="container">
     <div class="page-head">
       <div>
         <h1>{{.Title}}</h1>
+        {{if .Start}}
+        <p class="muted">Alles, was alle teilen, steht in der Liste. Deine eigenen Dateien liegen oben in deinem Ordner.</p>
+        {{else}}
         <p class="muted">Klicke auf einen Ordner, um ihn zu öffnen. Klicke auf eine Datei, um sie herunterzuladen.</p>
+        {{end}}
       </div>
     </div>
 
@@ -19,6 +23,16 @@
     {{end}}
 
     <p class="message" data-message role="status" aria-live="polite"></p>
+
+    {{if .Start}}
+    <section class="card my-folder" aria-label="Mein Ordner">
+      <h2 class="my-folder-title"><span aria-hidden="true">📁</span> {{.MyFolderLabel}}</h2>
+      <p class="muted my-folder-sub">Dein privater Ordner. Nur du und ein Administrator sehen den Inhalt.</p>
+      <p class="empty my-folder-empty" data-my-empty hidden>Hier sind noch keine privaten Dateien.</p>
+      <ul class="file-list" data-my-files></ul>
+    </section>
+    <h2 class="list-heading">Geteilt mit allen</h2>
+    {{end}}
 
     <section class="card toolbar"{{if not .CanWrite}} hidden{{end}}>
       <form class="upload-form" data-upload-form>
