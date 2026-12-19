@@ -11,7 +11,7 @@ import (
 
 func TestDefaults(t *testing.T) {
 	d := Defaults()
-	if d.ListenAddr != ":8080" || d.DataDir != "" || d.MaxUploadMB != 200 || d.PublicReadOnly || !d.AdminCanSeePrivate {
+	if d.ListenAddr != ":80" || d.DataDir != "" || d.MaxUploadMB != 200 || d.PublicReadOnly || !d.AdminCanSeePrivate {
 		t.Fatalf("Defaults = %+v", d)
 	}
 }
@@ -21,7 +21,7 @@ func TestParse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
-	if !cfg.PublicReadOnly || cfg.ListenAddr != ":8080" || cfg.MaxUploadMB != 200 || !cfg.AdminCanSeePrivate {
+	if !cfg.PublicReadOnly || cfg.ListenAddr != ":80" || cfg.MaxUploadMB != 200 || !cfg.AdminCanSeePrivate {
 		t.Fatalf("Fehlende Schlüssel wurden nicht aus Defaults ergänzt: %+v", cfg)
 	}
 	cfg, err = Parse([]byte(`{"admin_can_see_private":false,"max_upload_mb":5,"data_dir":"/srv/daten"}`))

@@ -1,5 +1,5 @@
 {
-  "listen_addr": ":8080",
+  "listen_addr": ":80",
   "data_dir": "",
   "max_upload_mb": 200,
   "public_read_only": false,

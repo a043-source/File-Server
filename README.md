@@ -8,6 +8,14 @@ File Cloud ist ein eigenständiges Go-Modul für OldPC2Cloud. Es startet einen k
 - **Ohne Anmeldung**: Niemand sieht Ordner oder Dateien. Nur wenn `public_read_only` in der Konfiguration `true` ist, darf jeder `shared/` lesen und Dateien herunterladen. Ändern darf dann nur, wer angemeldet ist.
 - Keine externen Ressourcen, kein CDN, kein Tracking, keine Telemetrie.
 
+## Nach der Installation
+
+- Öffne die Weboberfläche im Browser eines Geräts im selben Netzwerk: `http://<Server-IP>` (Standard-Port 80).
+- Der Port kommt aus `listen_addr` in `config.json` (Standard `":80"`). Bei einem anderen Port hängt er an die Adresse an, zum Beispiel `http://<Server-IP>:8080`.
+- **Vm mit NAT:** Die IP der VM (zum Beispiel `10.0.2.15` bei QEMU) ist vom Host aus nicht erreichbar. Richte eine Portweiterleitung ein (QEMU: `hostfwd=tcp::8080-:80`, VirtualBox: NAT-Portweiterleitung Host 8080 auf Gast 80) und öffne `http://127.0.0.1:8080`. Alternativ stelle die VM auf Bridged-Netzwerk um.
+- **Status „Unbekannt“ im OldPC2Cloud-Menü:** OldPC2Cloud zeigt bei Modulen den Dienststatus derzeit als „Unbekannt“ an, auch wenn der Dienst läuft. Ursache ist in OldPC2Cloud `internal/modules/manager.go`: `Manager.Status` nutzt `Runner.Run`, das Zeilenumbrüche zusammenfasst, statt `sysrun.RunRawOutput`. Der File-Cloud-Dienst läuft trotzdem. Öffne zum Prüfen die Adresse im Browser.
+- Die Weboberfläche erscheint nicht in der Text-Oberfläche von OldPC2Cloud. Das Modul ist ein eigener HTTP-Server und wird im Browser geöffnet.
+
 ## Schnellstart lokal
 
 Voraussetzung: Go 1.24 oder neuer.
@@ -41,7 +49,7 @@ go build -o file-cloud.exe .
 
 | Schlüssel | Standard | Bedeutung |
 | --- | --- | --- |
-| `listen_addr` | `":8080"` | Adresse und Port des HTTP-Servers. Wird nur beim Start gelesen. Für Port 80 braucht der Prozess root-Rechte oder die Fähigkeit `CAP_NET_BIND_SERVICE`; einfacher ist Port 8080 und ein Reverse Proxy davor. |
+| `listen_addr` | `":80"` | Adresse und Port des HTTP-Servers. Wird nur beim Start gelesen. Die systemd-Einheit läuft als root und darf Port 80 binden. Startest du den Server ohne root-Rechte, nutze zum Beispiel `--listen 127.0.0.1:8080` oder setze `listen_addr` auf `":8080"`. |
 | `data_dir` | `""` | Datenordner. Leer bedeutet `./data` relativ zum Arbeitsverzeichnis. Wird live gelesen. Wechselt der Ordner, werden bestehende Sitzungen ungültig, weil sie an den alten Datenordner gebunden sind. |
 | `max_upload_mb` | `200` | Größte erlaubte Datei pro Upload in MiB. Erlaubt sind 1 bis 10240. Wird live gelesen. |
 | `public_read_only` | `false` | Wenn `true`, darf jeder `shared/` sehen und Dateien herunterladen. Schreiben, Umbenennen und Löschen brauchen weiterhin eine Anmeldung. Wird live gelesen. |
@@ -132,16 +140,16 @@ Beispiel mit curl:
 # Ersten Administrator anlegen (nur einmal, solange es keine Benutzer gibt)
 curl -s -c cookies.txt -H 'Content-Type: application/json' \
   -d '{"username":"admin","password":"DEIN-PASSWORT"}' \
-  http://127.0.0.1:8080/api/setup
+  http://127.0.0.1/api/setup
 
 # Anmelden; csrf_token aus der Antwort in die Variable CSRF schreiben
 curl -s -c cookies.txt -H 'Content-Type: application/json' \
   -d '{"username":"admin","password":"DEIN-PASSWORT"}' \
-  http://127.0.0.1:8080/api/login
+  http://127.0.0.1/api/login
 
 CSRF='...'
 curl -s -b cookies.txt -H "X-CSRF-Token: $CSRF" -F 'file=@bericht.pdf' \
-  'http://127.0.0.1:8080/api/upload?scope=shared&path='
+  'http://127.0.0.1/api/upload?scope=shared&path='
 ```
 
 ## Sicherheit
@@ -182,32 +190,28 @@ Das Linux-Binary ist statisch und läuft auf Debian amd64. Abhängigkeiten: nur 
 
 ## Veröffentlichen und im App Store installieren
 
-Das Repository ist noch nicht angelegt und es wurde nichts gepusht. So veröffentlichst du selbst:
+Das Repository liegt unter `https://github.com/a043-source/File-Server` (Topics `module-os` und `oldpc2cloud`). Version 1.0.0 wurde als Release `v1.0.0` veröffentlicht. Die Änderungen für 1.0.1 (Standard-Port 80, Hinweis in der Beschreibung) sind lokal und noch nicht committet oder gepusht. So veröffentlichst du 1.0.1:
 
-1. Auf GitHub unter `a043-source` ein neues **öffentliches** Repository `file-cloud` anlegen (leer, ohne README und ohne Lizenz).
-2. Im Repository die Topics `module-os` und `oldpc2cloud` setzen (Zahnrad neben „About“).
-3. Lokal im Projektordner:
+1. Die Topics `module-os` und `oldpc2cloud` müssen im Repository gesetzt sein.
+2. Lokal im Projektordner:
 
    ```bash
-   git init
    git add .
-   git commit -m "File Cloud 1.0.0"
-   git branch -M main
-   git remote add origin https://github.com/a043-source/file-cloud.git
-   git push -u origin main
+   git commit -m "File Cloud 1.0.1"
+   git push origin main
    ```
 
-4. Tag passend zu `module.json` pushen:
+3. Tag passend zu `module.json` pushen:
 
    ```bash
-   git tag v1.0.0
-   git push origin v1.0.0
+   git tag v1.0.1
+   git push origin v1.0.1
    ```
 
-   `version` in `module.json`, Tag und Release-Name müssen zusammenpassen: `1.0.0` ↔ `v1.0.0`.
+   `version` in `module.json`, Tag und Release-Name müssen zusammenpassen: `1.0.1` ↔ `v1.0.1`.
 
-5. Der Workflow `.github/workflows/release.yml` läuft bei Tags `v*` (und manuell über „Run workflow“). Er prüft `go vet` und `go test`, baut das Linux-amd64-Binary, erzeugt `file-cloud-v1.0.0.tar.gz` und `file-cloud-v1.0.0.tar.gz.sha256` und legt ein Release an (kein Draft, kein Prerelease).
-6. OldPC2Cloud starten, den App Store öffnen und höchstens 30 Sekunden warten. Dann bei File Cloud auf **Installieren** klicken. Ist eine ältere Version installiert, heißt der Knopf **Update**.
+4. Der Workflow `.github/workflows/release.yml` läuft bei Tags `v*` (und manuell über „Run workflow“). Er prüft `go vet` und `go test`, baut das Linux-amd64-Binary, erzeugt `file-cloud-v1.0.1.tar.gz` und `file-cloud-v1.0.1.tar.gz.sha256` und legt ein Release an (kein Draft, kein Prerelease).
+5. OldPC2Cloud starten, den App Store öffnen und höchstens 30 Sekunden warten. Dann bei File Cloud auf **Update** klicken.
 
 ### Inhalt des Modul-Pakets
 
@@ -223,4 +227,4 @@ LICENSE                                     nur falls vorhanden
 
 Der Installator macht nach den Modul-Regeln nur Dateien unter `bin/` oder `scripts/` und `.sh`-Dateien ausführbar; alle anderen werden als 0644 installiert. Deshalb startet die systemd-Einheit `/usr/share/oldpc2cloud/modules/file-cloud/bin/file-cloud`. Die Kopie `file-cloud` auf der obersten Ebene gehört zur geforderten Paketstruktur. Das Archiv enthält nur reguläre Dateien, keine Links, keine versteckten Dateien und keine Pfade, die den Ordner verlassen.
 
-Die Einheit bindet standardmäßig an `:8080`. Im Start-Log steht die Adresse, zum Beispiel `http://<server>:8080`. Port 80 braucht root-Rechte; nutze besser Port 8080 oder einen Reverse Proxy.
+Die Einheit bindet standardmäßig an `:80` und läuft als root. Im Start-Log steht die Adresse, zum Beispiel `http://<server>`. Für einen anderen Port setze `listen_addr` in `config.json`, zum Beispiel `":8080"`, und starte den Dienst neu.

@@ -32,7 +32,7 @@ type Config struct {
 // Defaults liefert die Standardwerte. Sie entsprechen defaults.json.
 func Defaults() Config {
 	return Config{
-		ListenAddr:         ":8080",
+		ListenAddr:         ":80",
 		DataDir:            "",
 		MaxUploadMB:        200,
 		PublicReadOnly:     false,
