@@ -190,27 +190,27 @@ Das Linux-Binary ist statisch und läuft auf Debian amd64. Abhängigkeiten: nur 
 
 ## Veröffentlichen und im App Store installieren
 
-Das Repository liegt unter `https://github.com/a043-source/File-Server` (Topics `module-os` und `oldpc2cloud`). Version 1.0.0 wurde als Release `v1.0.0` veröffentlicht. Die Änderungen für 1.0.1 (Standard-Port 80, Hinweis in der Beschreibung) sind lokal und noch nicht committet oder gepusht. So veröffentlichst du 1.0.1:
+Das Repository liegt unter `https://github.com/a043-source/File-Server` (Topics `module-os` und `oldpc2cloud`). Version 1.0.0 wurde als Release `v1.0.0` veröffentlicht, ebenso 1.0.1 (Standard-Port 80, Hinweis in der Beschreibung). Version 1.0.2 bringt das neue Design (Dateiliste mit persönlichem Ordner oben). So veröffentlichst du eine neue Version:
 
 1. Die Topics `module-os` und `oldpc2cloud` müssen im Repository gesetzt sein.
 2. Lokal im Projektordner:
 
    ```bash
    git add .
-   git commit -m "File Cloud 1.0.1"
+   git commit -m "File Cloud 1.0.2"
    git push origin main
    ```
 
 3. Tag passend zu `module.json` pushen:
 
    ```bash
-   git tag v1.0.1
-   git push origin v1.0.1
+   git tag v1.0.2
+   git push origin v1.0.2
    ```
 
-   `version` in `module.json`, Tag und Release-Name müssen zusammenpassen: `1.0.1` ↔ `v1.0.1`.
+   `version` in `module.json`, Tag und Release-Name müssen zusammenpassen: `1.0.2` ↔ `v1.0.2`.
 
-4. Der Workflow `.github/workflows/release.yml` läuft bei Tags `v*` (und manuell über „Run workflow“). Er prüft `go vet` und `go test`, baut das Linux-amd64-Binary, erzeugt `file-cloud-v1.0.1.tar.gz` und `file-cloud-v1.0.1.tar.gz.sha256` und legt ein Release an (kein Draft, kein Prerelease).
+4. Der Workflow `.github/workflows/release.yml` läuft bei Tags `v*` (und manuell über „Run workflow“). Er prüft `go vet` und `go test`, baut das Linux-amd64-Binary, erzeugt `file-cloud-v1.0.2.tar.gz` und `file-cloud-v1.0.2.tar.gz.sha256` und legt ein Release an (kein Draft, kein Prerelease).
 5. OldPC2Cloud starten, den App Store öffnen und höchstens 30 Sekunden warten. Dann bei File Cloud auf **Update** klicken.
 
 ### Inhalt des Modul-Pakets
