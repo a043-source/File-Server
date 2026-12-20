@@ -64,6 +64,7 @@ Der Datenordner enthält:
 ```text
 <data_dir>/
   users.json                 Benutzer, Rollen und bcrypt-Hashes (Dateimodus 0600)
+  sessions.json              Aktive Sitzungen, nur Token-Hashes (Dateimodus 0600)
   cloud/
     shared/                  gemeinsamer Ordner
     private/<benutzername>/  privater Ordner je Person
@@ -72,7 +73,7 @@ Der Datenordner enthält:
 - `users.json` wird atomar geschrieben (Temporärdatei, `fsync`, Umbenennen). Klartext-Passwörter werden nie gespeichert und nie geloggt. Gehasht wird mit `golang.org/x/crypto/bcrypt` und Kosten 10.
 - Der Server legt `cloud/` und die Unterordner bei Bedarf an. Es gibt keine Beispieldateien und keine Mock-Daten.
 - Die systemd-Einheit setzt `WorkingDirectory=/var/lib/oldpc2cloud/modules/file-cloud`. Mit leerem `data_dir` liegen die Daten daher unter `/var/lib/oldpc2cloud/modules/file-cloud/data`.
-- Neue OldPC2Cloud-Builds behalten beim Update das Zustandsverzeichnis `/var/lib/oldpc2cloud/modules/file-cloud`. Konfiguration, Benutzer und Dateien bleiben dann erhalten.
+- Neue OldPC2Cloud-Builds behalten beim Update das Zustandsverzeichnis `/var/lib/oldpc2cloud/modules/file-cloud`. Konfiguration, Benutzer, Dateien und Anmeldungen bleiben dann erhalten. Nach dem Update ist niemand abgemeldet.
 - **Wichtig:** Ältere OldPC2Cloud-Builds löschen beim Update das Zustandsverzeichnis. Ein Entfernen des Moduls löscht es ebenfalls. Daten, die das überstehen sollen, müssen deshalb außerhalb dieses Verzeichnisses liegen. Setze dazu `data_dir` zum Beispiel auf `/var/lib/file-cloud-data`. Die mitgelieferte Einheit erlaubt mit `ProtectSystem=strict` nur Schreiben im Zustandsverzeichnis. Erlaube den zusätzlichen Pfad in einem systemd-Drop-in:
 
   ```bash
@@ -107,7 +108,7 @@ Der letzte Administrator kann nicht gelöscht werden. Ein Administrator mit eine
 - Benutzernamen: 2 bis 32 Zeichen, Kleinbuchstaben, Ziffern, `-`, `_`, `.`; nicht mit einem Punkt beginnen; nicht doppelt.
 - Passwörter: mindestens 8 Zeichen, höchstens 72 Byte (Grenze von bcrypt).
 - Sitzung über ein Cookie (`filecloud_session`) mit `HttpOnly` und `SameSite=Lax`. Bei HTTPS ist das Cookie `Secure`. Der Server spricht selbst HTTP; hinter einem TLS-Proxy wird `X-Forwarded-Proto: https` ausgewertet, damit das Cookie `Secure` erhält.
-- Sitzungs-Tokens kommen aus `crypto/rand` und liegen nur im Speicher. Nach 12 Stunden ohne Benutzung läuft eine Sitzung ab. Ein Neustart beendet alle Sitzungen.
+- Sitzungs-Tokens kommen aus `crypto/rand`. Der Server speichert nur ihren SHA-256-Hash in `sessions.json` im Datenordner (Dateimodus 0600). Das Token selbst steht nur im Cookie des Browsers. Nach 12 Stunden ohne Benutzung läuft eine Sitzung ab. Ein Neustart oder Modul-Update beendet keine Sitzung; die Anmeldung bleibt erhalten.
 - Passwortänderung oder Löschen eines Benutzers beendet dessen Sitzungen sofort.
 - **Schutz vor Passwort-Raten:** Nach 5 Fehlversuchen für dieselbe Kombination aus IP und Benutzername muss 30 Sekunden gewartet werden. Die Antwort ist dann HTTP 429 mit `Retry-After`. Die Fehlermeldung verrät nicht, ob der Benutzername existiert.
 - **Upload-Limit:** standardmäßig 30 Upload-Anfragen pro Minute und Benutzer/IP (kurze Spitzen bis 30). Zusätzlich gilt `max_upload_mb` pro Datei und höchstens 20 Dateien pro Anfrage.

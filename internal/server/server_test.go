@@ -527,6 +527,84 @@ func TestSessionExpiresAfterIdle(t *testing.T) {
 	expectStatus(t, resp, http.StatusOK, body)
 }
 
+func TestSessionSurvivesRestart(t *testing.T) {
+	e := newTestEnv(t, nil, nil)
+	admin := e.newClient()
+	first := admin.setup("admin", "geheim123")
+
+	// Sitzungsdatei: Rechte 0600 und kein Klartext-Token.
+	u, _ := url.Parse(e.ts.URL)
+	cookies := admin.http.Jar.Cookies(u)
+	if len(cookies) == 0 {
+		t.Fatalf("Session-Cookie fehlt")
+	}
+	sessData, err := os.ReadFile(filepath.Join(e.dataDir, sessionsFileName))
+	if err != nil {
+		t.Fatalf("sessions.json fehlt: %v", err)
+	}
+	if strings.Contains(string(sessData), cookies[0].Value) {
+		t.Fatalf("sessions.json enthält das Token im Klartext")
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(filepath.Join(e.dataDir, sessionsFileName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Fatalf("sessions.json hat Rechte %o statt 0600", info.Mode().Perm())
+		}
+	}
+
+	// Neuer Server mit gleichem Datenordner, wie nach einem Neustart oder Update.
+	quiet := log.New(io.Discard, "", 0)
+	store, err := config.NewStore(e.cfgPath, config.Defaults(), quiet)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	restarted, err := New(store, Options{Now: e.clock.Now, Logger: quiet})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ts2 := httptest.NewServer(restarted.Handler())
+	defer ts2.Close()
+
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u2, _ := url.Parse(ts2.URL)
+	jar.SetCookies(u2, cookies)
+	client := &testClient{t: t, base: ts2.URL, http: &http.Client{Jar: jar}}
+
+	resp, body := client.get("/api/me")
+	expectStatus(t, resp, http.StatusOK, body)
+	me := parseAuth(t, body)
+	if me.Username != "admin" || me.CSRF != first.CSRF {
+		t.Fatalf("/api/me nach Neustart = %+v, erwartet CSRF %q", me, first.CSRF)
+	}
+	client.csrf = me.CSRF
+
+	// Abmelden nach dem Neustart beendet die gespeicherte Sitzung.
+	resp, body = client.postJSON("/api/logout", map[string]string{})
+	expectStatus(t, resp, http.StatusOK, body)
+	resp, body = client.get("/api/me")
+	expectError(t, resp, body, http.StatusUnauthorized)
+
+	// Auch nach einem weiteren Neustart bleibt die Sitzung beendet.
+	restarted2, err := New(store, Options{Now: e.clock.Now, Logger: quiet})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ts3 := httptest.NewServer(restarted2.Handler())
+	defer ts3.Close()
+	jar3, _ := cookiejar.New(nil)
+	u3, _ := url.Parse(ts3.URL)
+	jar3.SetCookies(u3, cookies)
+	client3 := &testClient{t: t, base: ts3.URL, http: &http.Client{Jar: jar3}}
+	resp, body = client3.get("/api/me")
+	expectError(t, resp, body, http.StatusUnauthorized)
+}
+
 func TestLoginRateLimit(t *testing.T) {
 	e := newTestEnv(t, nil, nil)
 	const ip1 = "198.51.100.10:4321"

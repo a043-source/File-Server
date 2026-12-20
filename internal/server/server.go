@@ -119,7 +119,7 @@ func New(cfg *config.Store, opts Options) (*Server, error) {
 		logger:          opts.Logger,
 		dataDirOverride: override,
 		users:           users.NewStore(),
-		sessions:        newSessionStore(opts.SessionTTL, opts.Now),
+		sessions:        newStoredSessionStore(opts.SessionTTL, opts.Now, opts.Logger),
 		loginLimiter:    newLoginLimiter(opts.LoginMaxFailures, opts.LoginBlock, opts.Now),
 		uploadLimiter:   newUploadLimiter(opts.UploadRatePerMinute, opts.UploadBurst, opts.Now),
 		tmpl:            tmpl,
@@ -246,13 +246,9 @@ func (s *Server) authenticate(r *http.Request, cfg config.Config) (users.User, s
 	if token == "" {
 		return users.User{}, session{}, "", false
 	}
-	sess, ok := s.sessions.Get(token)
-	if !ok {
-		return users.User{}, session{}, "", false
-	}
 	dir := s.dataDir(cfg)
-	if sess.DataDir != dir {
-		s.sessions.Delete(token)
+	sess, ok := s.sessions.Get(dir, token)
+	if !ok {
 		return users.User{}, session{}, "", false
 	}
 	u, err := s.users.Get(dir, sess.Username)
