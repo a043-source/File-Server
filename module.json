@@ -2,8 +2,8 @@
   "schema_version": 1,
   "id": "file-cloud",
   "name": "File Cloud",
-  "version": "1.0.3",
-  "description": "Gemeinsamer Ordner fuer alle und ein privater Ordner fuer jede Person. Im Browser oeffnen: http://<Server-IP> (Port 80).",
+  "version": "1.1.0",
+  "description": "File Addon ServerIP:Port ",
   "maintainer": "a043-source",
   "compatibility": {
     "architectures": ["amd64"],
