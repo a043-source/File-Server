@@ -99,6 +99,13 @@ func New(cfg *config.Store, opts Options) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("statische Dateien können nicht geladen werden: %w", err)
 	}
+	staticFiles := http.FileServer(http.FS(staticFS))
+	// CSS und JS dürfen nicht aus einem alten Browser-Cache kommen. Die
+	// Templates hängen zusätzlich ?v=<Version> an die Adressen an.
+	staticHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		staticFiles.ServeHTTP(w, r)
+	})
 
 	override := strings.TrimSpace(opts.DataDir)
 	if override != "" {
@@ -116,7 +123,7 @@ func New(cfg *config.Store, opts Options) (*Server, error) {
 		loginLimiter:    newLoginLimiter(opts.LoginMaxFailures, opts.LoginBlock, opts.Now),
 		uploadLimiter:   newUploadLimiter(opts.UploadRatePerMinute, opts.UploadBurst, opts.Now),
 		tmpl:            tmpl,
-		static:          http.FileServer(http.FS(staticFS)),
+		static:          staticHandler,
 	}
 	return s, nil
 }

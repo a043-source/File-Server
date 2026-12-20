@@ -13,7 +13,7 @@ File Cloud ist ein eigenständiges Go-Modul für OldPC2Cloud. Es startet einen k
 - Öffne die Weboberfläche im Browser eines Geräts im selben Netzwerk: `http://<Server-IP>` (Standard-Port 80).
 - Der Port kommt aus `listen_addr` in `config.json` (Standard `":80"`). Bei einem anderen Port hängt er an die Adresse an, zum Beispiel `http://<Server-IP>:8080`.
 - **Vm mit NAT:** Die IP der VM (zum Beispiel `10.0.2.15` bei QEMU) ist vom Host aus nicht erreichbar. Richte eine Portweiterleitung ein (QEMU: `hostfwd=tcp::8080-:80`, VirtualBox: NAT-Portweiterleitung Host 8080 auf Gast 80) und öffne `http://127.0.0.1:8080`. Alternativ stelle die VM auf Bridged-Netzwerk um.
-- **Status „Unbekannt“ im OldPC2Cloud-Menü:** OldPC2Cloud zeigt bei Modulen den Dienststatus derzeit als „Unbekannt“ an, auch wenn der Dienst läuft. Ursache ist in OldPC2Cloud `internal/modules/manager.go`: `Manager.Status` nutzt `Runner.Run`, das Zeilenumbrüche zusammenfasst, statt `sysrun.RunRawOutput`. Der File-Cloud-Dienst läuft trotzdem. Öffne zum Prüfen die Adresse im Browser.
+- **Status und Logs im OldPC2Cloud-Menü:** Ältere OldPC2Cloud-Builds zeigen den Dienststatus als „Unbekannt“ und Protokolle in einer Zeile, weil `Manager.Status` und `Manager.Logs` `Runner.Run` statt `sysrun.RunRawOutput` nutzen. Neue OldPC2Cloud-Builds beheben das. Der File-Cloud-Dienst läuft auch mit alten Builds.
 - Die Weboberfläche erscheint nicht in der Text-Oberfläche von OldPC2Cloud. Das Modul ist ein eigener HTTP-Server und wird im Browser geöffnet.
 
 ## Schnellstart lokal
@@ -71,8 +71,9 @@ Der Datenordner enthält:
 
 - `users.json` wird atomar geschrieben (Temporärdatei, `fsync`, Umbenennen). Klartext-Passwörter werden nie gespeichert und nie geloggt. Gehasht wird mit `golang.org/x/crypto/bcrypt` und Kosten 10.
 - Der Server legt `cloud/` und die Unterordner bei Bedarf an. Es gibt keine Beispieldateien und keine Mock-Daten.
-- Die systemd-Einheit setzt `WorkingDirectory=/var/lib/oldpc2cloud/modules/file-cloud`. Mit leerem `data_dir` liegen die Daten daher unter `/var/lib/oldpc2cloud/modules/file-cloud/data`. Der Pfad bleibt bei einem Update gleich, solange das Zustandsverzeichnis erhalten bleibt.
-- **Wichtig:** Beim Entfernen eines Moduls löscht OldPC2Cloud das Zustandsverzeichnis `/var/lib/oldpc2cloud/modules/file-cloud`. Daten, die ein Entfernen oder eine Neuinstallation überstehen sollen, müssen deshalb außerhalb dieses Verzeichnisses liegen. Setze dazu `data_dir` zum Beispiel auf `/var/lib/file-cloud-data`. Die mitgelieferte Einheit erlaubt mit `ProtectSystem=strict` nur Schreiben im Zustandsverzeichnis. Erlaube den zusätzlichen Pfad in einem systemd-Drop-in:
+- Die systemd-Einheit setzt `WorkingDirectory=/var/lib/oldpc2cloud/modules/file-cloud`. Mit leerem `data_dir` liegen die Daten daher unter `/var/lib/oldpc2cloud/modules/file-cloud/data`.
+- Neue OldPC2Cloud-Builds behalten beim Update das Zustandsverzeichnis `/var/lib/oldpc2cloud/modules/file-cloud`. Konfiguration, Benutzer und Dateien bleiben dann erhalten.
+- **Wichtig:** Ältere OldPC2Cloud-Builds löschen beim Update das Zustandsverzeichnis. Ein Entfernen des Moduls löscht es ebenfalls. Daten, die das überstehen sollen, müssen deshalb außerhalb dieses Verzeichnisses liegen. Setze dazu `data_dir` zum Beispiel auf `/var/lib/file-cloud-data`. Die mitgelieferte Einheit erlaubt mit `ProtectSystem=strict` nur Schreiben im Zustandsverzeichnis. Erlaube den zusätzlichen Pfad in einem systemd-Drop-in:
 
   ```bash
   sudo install -d -m 0700 /var/lib/file-cloud-data
@@ -190,27 +191,28 @@ Das Linux-Binary ist statisch und läuft auf Debian amd64. Abhängigkeiten: nur 
 
 ## Veröffentlichen und im App Store installieren
 
-Das Repository liegt unter `https://github.com/a043-source/File-Server` (Topics `module-os` und `oldpc2cloud`). Version 1.0.0 wurde als Release `v1.0.0` veröffentlicht. Version 1.0.1 verwendet standardmäßig Port 80 und enthält einen Hinweis dazu in der Beschreibung. Version 1.0.2 bringt das neue Design (Dateiliste mit persönlichem Ordner oben). Version 1.0.3 verhindert, dass der Browser altes CSS/JS aus dem Cache lädt. So veröffentlichst du eine neue Version:
+Das Repository liegt unter `https://github.com/a043-source/File-Server` (Topics `module-os` und `oldpc2cloud`). Version 1.0.0 wurde als Release `v1.0.0` veröffentlicht, ebenso 1.0.1 (Standard-Port 80, Hinweis in der Beschreibung) und 1.0.2 (neues Design: Dateiliste mit persönlichem Ordner oben). Version 1.0.3 verhindert, dass der Browser altes CSS/JS aus dem Cache lädt. So veröffentlichst du eine neue Version:
+
 
 1. Die Topics `module-os` und `oldpc2cloud` müssen im Repository gesetzt sein.
 2. Lokal im Projektordner:
 
    ```bash
    git add .
-   git commit -m "File Cloud 1.0.1"
+   git commit -m "File Cloud 1.0.3"
    git push origin main
    ```
 
 3. Tag passend zu `module.json` pushen:
 
    ```bash
-   git tag v1.0.1
-   git push origin v1.0.1
+   git tag v1.0.3
+   git push origin v1.0.3
    ```
 
-   `version` in `module.json`, Tag und Release-Name müssen zusammenpassen: `1.0.1` ↔ `v1.0.1`.
+   `version` in `module.json`, Tag und Release-Name müssen zusammenpassen: `1.0.3` ↔ `v1.0.3`.
 
-4. Der Workflow `.github/workflows/release.yml` läuft bei Tags `v*` (und manuell über „Run workflow“). Er prüft `go vet` und `go test`, baut das Linux-amd64-Binary, erzeugt `file-cloud-v1.0.1.tar.gz` und `file-cloud-v1.0.1.tar.gz.sha256` und legt ein Release an (kein Draft, kein Prerelease).
+4. Der Workflow `.github/workflows/release.yml` läuft bei Tags `v*` (und manuell über „Run workflow“). Er prüft `go vet` und `go test`, baut das Linux-amd64-Binary, erzeugt `file-cloud-v1.0.3.tar.gz` und `file-cloud-v1.0.3.tar.gz.sha256` und legt ein Release an (kein Draft, kein Prerelease).
 5. OldPC2Cloud starten, den App Store öffnen und höchstens 30 Sekunden warten. Dann bei File Cloud auf **Update** klicken.
 
 ### Inhalt des Modul-Pakets

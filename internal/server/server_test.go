@@ -1144,6 +1144,9 @@ func TestPagesAndStatic(t *testing.T) {
 	if resp.Header.Get("X-Content-Type-Options") != "nosniff" {
 		t.Errorf("nosniff fehlt auf statischer Datei")
 	}
+	if resp.Header.Get("Cache-Control") != "no-store" {
+		t.Errorf("Cache-Control auf statischer Datei = %q, want no-store", resp.Header.Get("Cache-Control"))
+	}
 	resp, body = anon.get("/static/app.css")
 	expectStatus(t, resp, http.StatusOK, body)
 
