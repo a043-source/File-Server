@@ -190,6 +190,18 @@
       return "/files?" + q.toString();
     }
 
+    function folderUrl(forScope, p) {
+      if (forScope === listScope) {
+        return filesUrl(p);
+      }
+      var q = new URLSearchParams();
+      q.set("scope", forScope);
+      if (p) {
+        q.set("path", p);
+      }
+      return "/files?" + q.toString();
+    }
+
     function downloadUrl(p, forScope) {
       var q = new URLSearchParams();
       q.set("scope", forScope || listScope);
@@ -208,7 +220,7 @@
       if (entry.is_dir && !actions.noOpen) {
         var open = document.createElement("a");
         open.className = "button small";
-        open.href = filesUrl(entryPath);
+        open.href = folderUrl(entryScope, entryPath);
         open.textContent = "Öffnen";
         wrap.appendChild(open);
       } else if (!entry.is_dir) {
@@ -279,40 +291,6 @@
       return wrap;
     }
 
-    function renderMyFolder(entries) {
-      var list = document.querySelector("[data-my-files]");
-      if (!list) {
-        return;
-      }
-      var empty = document.querySelector("[data-my-empty]");
-      list.textContent = "";
-      if (empty) {
-        empty.hidden = entries.length !== 0;
-      }
-      list.hidden = entries.length === 0;
-      entries.forEach(function (entry) {
-        var li = document.createElement("li");
-        var link = document.createElement("a");
-        link.className = "entry-name";
-        link.href = downloadUrl(entry.name, myFolder);
-        link.setAttribute("download", entry.name);
-        var kind = document.createElement("span");
-        kind.className = "entry-kind";
-        kind.textContent = entry.is_dir ? "Ordner" : "Datei";
-        var nameText = document.createElement("span");
-        nameText.textContent = entry.name + (entry.is_dir ? "/" : "");
-        link.appendChild(kind);
-        link.appendChild(nameText);
-        li.appendChild(link);
-        var meta = document.createElement("span");
-        meta.className = "entry-meta";
-        meta.textContent = entry.is_dir ? "" : formatSize(entry.size);
-        li.appendChild(meta);
-        li.appendChild(makeActions(entry, entry.name, myFolder, { noOpen: true, noEdit: true }));
-        list.appendChild(li);
-      });
-    }
-
     function renderBreadcrumb() {
       crumb.textContent = "";
       var rootLink = document.createElement("a");
@@ -338,48 +316,47 @@
       });
     }
 
-    function renderEntries(entries) {
-      tbody.textContent = "";
-      table.hidden = entries.length === 0;
-      emptyEl.hidden = entries.length !== 0;
+    function renderRow(entry, entryPath, entryScope, isPrivate) {
+      var tr = document.createElement("tr");
 
-      entries.forEach(function (entry) {
-        var entryPath = fullPath(entry.name);
-        var tr = document.createElement("tr");
+      var nameTd = document.createElement("td");
+      var nameLink = document.createElement("a");
+      nameLink.className = "entry-name";
+      if (entry.is_dir) {
+        nameLink.href = folderUrl(entryScope, entryPath);
+      } else {
+        nameLink.href = downloadUrl(entryPath, entryScope);
+        nameLink.setAttribute("download", entry.name);
+      }
+      var kind = document.createElement("span");
+      kind.className = "entry-kind";
+      kind.textContent = entry.is_dir ? "Ordner" : "Datei";
+      var nameText = document.createElement("span");
+      nameText.textContent = entry.name + (entry.is_dir ? "/" : "");
+      nameLink.appendChild(kind);
+      nameLink.appendChild(nameText);
+      if (isPrivate) {
+        var priv = document.createElement("span");
+        priv.className = "entry-kind private";
+        priv.textContent = "Privat";
+        nameLink.appendChild(priv);
+      }
+      nameTd.appendChild(nameLink);
+      tr.appendChild(nameTd);
 
-        var nameTd = document.createElement("td");
-        var nameLink = document.createElement("a");
-        nameLink.className = "entry-name";
-        if (entry.is_dir) {
-          nameLink.href = filesUrl(entryPath);
-        } else {
-          nameLink.href = downloadUrl(entryPath, listScope);
-          nameLink.setAttribute("download", entry.name);
-        }
-        var kind = document.createElement("span");
-        kind.className = "entry-kind";
-        kind.textContent = entry.is_dir ? "Ordner" : "Datei";
-        var nameText = document.createElement("span");
-        nameText.textContent = entry.name + (entry.is_dir ? "/" : "");
-        nameLink.appendChild(kind);
-        nameLink.appendChild(nameText);
-        nameTd.appendChild(nameLink);
-        tr.appendChild(nameTd);
+      var sizeTd = document.createElement("td");
+      sizeTd.textContent = entry.is_dir ? "–" : formatSize(entry.size);
+      tr.appendChild(sizeTd);
 
-        var sizeTd = document.createElement("td");
-        sizeTd.textContent = entry.is_dir ? "–" : formatSize(entry.size);
-        tr.appendChild(sizeTd);
+      var dateTd = document.createElement("td");
+      dateTd.textContent = formatDate(entry.modified);
+      tr.appendChild(dateTd);
 
-        var dateTd = document.createElement("td");
-        dateTd.textContent = formatDate(entry.modified);
-        tr.appendChild(dateTd);
-
-        var actionsTd = document.createElement("td");
-        actionsTd.className = "actions";
-        actionsTd.appendChild(makeActions(entry, entryPath, scope, {}));
-        tr.appendChild(actionsTd);
-        tbody.appendChild(tr);
-      });
+      var actionsTd = document.createElement("td");
+      actionsTd.className = "actions";
+      actionsTd.appendChild(makeActions(entry, entryPath, entryScope, {}));
+      tr.appendChild(actionsTd);
+      return tr;
     }
 
     async function load() {
@@ -395,25 +372,36 @@
       tbody.appendChild(loadingRow);
 
       try {
+        var rows = [];
+        // Auf der Startseite stehen die eigenen Dateien oben in derselben Liste.
+        if (myFolder && listPath === "") {
+          try {
+            var mine = await api("/api/files?scope=" + encodeURIComponent(myFolder) + "&path=");
+            if (Array.isArray(mine)) {
+              mine.forEach(function (entry) {
+                rows.push({ entry: entry, path: entry.name, scope: myFolder, priv: true });
+              });
+            }
+          } catch (err) {
+            if (!(err && err.status === 403)) {
+              showMessage(err.message, "error");
+            }
+          }
+        }
         var url = "/api/files?scope=" + encodeURIComponent(listScope) + "&path=" + encodeURIComponent(listPath);
         var entries = await api(url);
         if (!Array.isArray(entries)) {
           throw new Error("Die Dateiliste konnte nicht gelesen werden.");
         }
-        renderEntries(entries);
-        if (myFolder) {
-          try {
-            var mine = await api("/api/files?scope=" + encodeURIComponent(myFolder) + "&path=");
-            renderMyFolder(Array.isArray(mine) ? mine : []);
-          } catch (err) {
-            if (err && err.status === 403) {
-              // Admin darf fremde private Ordner nicht sehen.
-              renderMyFolder([]);
-            } else {
-              showMessage(err.message, "error");
-            }
-          }
-        }
+        entries.forEach(function (entry) {
+          rows.push({ entry: entry, path: fullPath(entry.name), scope: listScope, priv: false });
+        });
+        tbody.textContent = "";
+        table.hidden = rows.length === 0;
+        emptyEl.hidden = rows.length !== 0;
+        rows.forEach(function (row) {
+          tbody.appendChild(renderRow(row.entry, row.path, row.scope, row.priv));
+        });
       } catch (err) {
         tbody.textContent = "";
         table.hidden = true;

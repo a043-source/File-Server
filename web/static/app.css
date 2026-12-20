@@ -396,6 +396,11 @@ a:focus-visible {
   text-align: center;
 }
 
+.entry-kind.private {
+  background: var(--accent);
+  color: #fafafa;
+}
+
 .my-folder {
   border-left: 4px solid var(--accent);
 }

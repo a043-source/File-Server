@@ -655,7 +655,7 @@ func TestPermissionsPrivateFoldersAndLiveConfig(t *testing.T) {
 	expectContains(t, body, "Privater Ordner von berta", `data-scope="user:berta"`)
 	resp, body = admin.get("/")
 	expectStatus(t, resp, http.StatusOK, body)
-	expectContains(t, body, "Geteilt mit allen", "Mein Ordner", "data-page=\"files\"", `data-scope="shared"`, `data-my-folder="private"`, `data-my-label="admin"`, "Verwaltung")
+	expectContains(t, body, "Meine Dateien", "data-page=\"files\"", `data-scope="shared"`, `data-my-folder="private"`, `data-my-label="admin"`, "Verwaltung")
 	expectNotContains(t, body, "secret.txt")
 
 	// Admin-API: nur für Admins, keine Passwort-Hashes, Größen sichtbar.
@@ -815,11 +815,11 @@ func TestAdminUserManagement(t *testing.T) {
 	carl.login("carl", "geheim123")
 	resp, body = carl.get("/")
 	expectStatus(t, resp, http.StatusOK, body)
-	expectContains(t, body, "Geteilt mit allen", "Mein Ordner", `data-my-folder="private"`, `data-my-label="carl"`)
+	expectContains(t, body, "Meine Dateien", `data-my-folder="private"`, `data-my-label="carl"`)
 	expectNotContains(t, body, `href="/admin"`, "Verwaltung")
 	resp, body = admin.get("/")
 	expectStatus(t, resp, http.StatusOK, body)
-	expectContains(t, body, "Geteilt mit allen", "Mein Ordner", `data-my-folder="private"`, `href="/admin"`, "Verwaltung")
+	expectContains(t, body, "Meine Dateien", `data-my-folder="private"`, `href="/admin"`, "Verwaltung")
 
 	resp, body = carl.upload("private", "", []testFile{{Name: "geheim.txt", Content: "carls datei"}})
 	expectStatus(t, resp, http.StatusCreated, body)
@@ -1169,7 +1169,7 @@ func TestPagesAndStatic(t *testing.T) {
 
 	resp, body = admin.get("/?x=1")
 	expectStatus(t, resp, http.StatusOK, body)
-	expectContains(t, body, "Geteilt mit allen", "Mein Ordner", "Verwaltung", `data-page="files"`, `data-scope="shared"`, `data-my-folder="private"`, `data-my-label="admin"`)
+	expectContains(t, body, "Meine Dateien", "Verwaltung", `data-page="files"`, `data-scope="shared"`, `data-my-folder="private"`, `data-my-label="admin"`)
 	resp, body = admin.get("/files?scope=private")
 	expectStatus(t, resp, http.StatusOK, body)
 	expectContains(t, body, "Mein Ordner", `data-page="files"`, `data-scope="private"`, `data-can-write="true"`)
