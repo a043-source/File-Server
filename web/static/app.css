@@ -1,14 +1,37 @@
+
 :root {
-  --bg: #f4f5f7;
+  /* Backgrounds */
+  --bg: #ffffff;
   --card: #ffffff;
-  --text: #1f2933;
-  --muted: #5b6773;
-  --border: #d7dce2;
-  --accent: #2f5d8a;
-  --accent-dark: #24496d;
-  --danger: #9b2c2c;
-  --ok: #2f6b3a;
-  --soft: #eef1f5;
+  --soft: #f4f4f5;
+
+  /* Text */
+  --text: #09090b;
+  --muted: #71717a;
+
+  /* Borders */
+  --border: #e4e4e7;
+  --input: #e4e4e7;
+
+  /* Accent / Primary */
+  --accent: #18181b;
+  --accent-dark: #27272a;
+
+  /* Status */
+  --danger: #dc2626;
+  --danger-soft: #fef2f2;
+  --ok: #16a34a;
+  --ok-soft: #f0fdf4;
+  --warning: #d97706;
+  --warning-soft: #fffbeb;
+
+  /* Additional */
+  --secondary: #f4f4f5;
+  --secondary-text: #18181b;
+  --ring: #a1a1aa;
+
+  /* Radius */
+  --radius: 0.625rem;
 }
 
 * {
@@ -112,7 +135,7 @@ h2 {
 .card {
   background: var(--card);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   padding: 1.25rem;
   margin-bottom: 1rem;
 }
@@ -128,11 +151,11 @@ h2 {
 }
 
 .notice {
-  background: #f8fafc;
+  background: var(--soft);
   border: 1px solid var(--border);
   border-left: 4px solid var(--accent);
   padding: 0.75rem 1rem;
-  border-radius: 6px;
+  border-radius: var(--radius);
 }
 
 .message {
@@ -165,9 +188,9 @@ select {
   font: inherit;
   width: 100%;
   padding: 0.55rem 0.65rem;
-  border: 1px solid #b8c0ca;
-  border-radius: 6px;
-  background: #ffffff;
+  border: 1px solid var(--input);
+  border-radius: var(--radius);
+  background: var(--card);
   color: var(--text);
 }
 
@@ -175,7 +198,7 @@ input:focus,
 select:focus,
 button:focus-visible,
 a:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
 
@@ -188,14 +211,15 @@ a:focus-visible {
 .button {
   display: inline-block;
   font: inherit;
-  font-weight: 600;
+  font-weight: 500;
   padding: 0.55rem 0.95rem;
-  border: 1px solid #b8c0ca;
-  border-radius: 6px;
-  background: #ffffff;
+  border: 1px solid var(--input);
+  border-radius: var(--radius);
+  background: var(--card);
   color: var(--text);
   text-decoration: none;
   cursor: pointer;
+  transition: background 150ms ease, border-color 150ms ease;
 }
 
 .button:hover {
@@ -210,7 +234,7 @@ a:focus-visible {
 .button.primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #ffffff;
+  color: #fafafa;
 }
 
 .button.primary:hover {
@@ -219,11 +243,11 @@ a:focus-visible {
 
 .button.danger {
   color: var(--danger);
-  border-color: #c9a3a3;
+  border-color: var(--border);
 }
 
 .button.danger:hover {
-  background: #f8eded;
+  background: var(--danger-soft);
 }
 
 .button.small {
@@ -247,7 +271,7 @@ a:focus-visible {
 }
 
 .link-card:hover {
-  border-color: var(--accent);
+  border-color: var(--ring);
 }
 
 .link-card p {
@@ -319,7 +343,7 @@ a:focus-visible {
 .file-table th,
 .file-table td {
   padding: 0.6rem 0.5rem;
-  border-bottom: 1px solid #e5e8ec;
+  border-bottom: 1px solid var(--border);
   text-align: left;
   vertical-align: middle;
 }
@@ -402,7 +426,7 @@ a:focus-visible {
   align-items: center;
   gap: 0.5rem 0.75rem;
   padding: 0.55rem 0;
-  border-bottom: 1px solid #e5e8ec;
+  border-bottom: 1px solid var(--border);
 }
 
 .file-list li:last-child {
