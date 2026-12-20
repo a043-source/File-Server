@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "file-cloud",
   "name": "File Cloud",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Gemeinsamer Ordner fuer alle und ein privater Ordner fuer jede Person. Im Browser oeffnen: http://<Server-IP> (Port 80).",
   "maintainer": "a043-source",
   "compatibility": {
