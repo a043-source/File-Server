@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "file-cloud",
   "name": "File Cloud",
-  "version": "1.2.2",
+  "version": "1.3.0",
   "description": "File Addon ServerIP:Port ",
   "maintainer": "a043-source",
   "compatibility": {

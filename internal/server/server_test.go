@@ -21,6 +21,8 @@ import (
 
 	"github.com/a043-source/file-cloud/internal/config"
 	"github.com/a043-source/file-cloud/internal/storage"
+	"github.com/a043-source/file-cloud/internal/users"
+	"golang.org/x/crypto/bcrypt"
 )
 
 type fakeClock struct {
@@ -45,13 +47,14 @@ func (c *fakeClock) Advance(d time.Duration) {
 }
 
 type testEnv struct {
-	t       *testing.T
-	srv     *Server
-	ts      *httptest.Server
-	cfgPath string
-	dataDir string
-	clock   *fakeClock
-	cfg     config.Config
+	t         *testing.T
+	srv       *Server
+	ts        *httptest.Server
+	cfgPath   string
+	dataDir   string
+	usersPath string
+	clock     *fakeClock
+	cfg       config.Config
 }
 
 func writeConfigFile(t *testing.T, path string, cfg config.Config) {
@@ -62,6 +65,30 @@ func writeConfigFile(t *testing.T, path string, cfg config.Config) {
 	}
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func hashTestPassword(t *testing.T, password string) string {
+	t.Helper()
+	h, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(h)
+}
+
+func testSharedUser(t *testing.T, username, password string, role users.Role, modules []string) users.User {
+	t.Helper()
+	if modules == nil {
+		modules = []string{}
+	}
+	return users.User{
+		Username:     username,
+		Role:         role,
+		PasswordHash: hashTestPassword(t, password),
+		Modules:      modules,
+		CreatedAt:    "2026-12-21T12:00:00Z",
+		UpdatedAt:    "2026-12-21T12:00:00Z",
 	}
 }
 
@@ -79,13 +106,26 @@ func newTestEnv(t *testing.T, configure func(*config.Config), options func(*Opti
 	}
 	cfgPath := filepath.Join(t.TempDir(), "config.json")
 	writeConfigFile(t, cfgPath, cfg)
+	usersPath := filepath.Join(t.TempDir(), "users.json")
+	defaultList := users.File{
+		Version:       1,
+		AdminUsername: "admin",
+		Users:         []users.User{testSharedUser(t, "admin", "geheim123", users.RoleAdmin, []string{"*"})},
+	}
+	userData, err := json.MarshalIndent(defaultList, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(usersPath, userData, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	quiet := log.New(io.Discard, "", 0)
 	store, err := config.NewStore(cfgPath, config.Defaults(), quiet)
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
 	clock := newFakeClock()
-	opts := Options{Now: clock.Now, Logger: quiet}
+	opts := Options{Now: clock.Now, Logger: quiet, UsersPath: usersPath}
 	if options != nil {
 		options(&opts)
 	}
@@ -95,7 +135,67 @@ func newTestEnv(t *testing.T, configure func(*config.Config), options func(*Opti
 	}
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
-	return &testEnv{t: t, srv: srv, ts: ts, cfgPath: cfgPath, dataDir: cfg.DataDir, clock: clock, cfg: cfg}
+	return &testEnv{t: t, srv: srv, ts: ts, cfgPath: cfgPath, dataDir: cfg.DataDir, usersPath: usersPath, clock: clock, cfg: cfg}
+}
+
+func (e *testEnv) readSharedUsers() users.File {
+	e.t.Helper()
+	data, err := os.ReadFile(e.usersPath)
+	if err != nil {
+		e.t.Fatalf("users.json lesen: %v", err)
+	}
+	var f users.File
+	if err := json.Unmarshal(data, &f); err != nil {
+		e.t.Fatalf("users.json ungültig: %v", err)
+	}
+	return f
+}
+
+func (e *testEnv) writeSharedUsers(f users.File) {
+	e.t.Helper()
+	data, err := json.MarshalIndent(f, "", "  ")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if err := os.WriteFile(e.usersPath, data, 0o600); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *testEnv) addUser(username, password, role string, modules []string) {
+	e.t.Helper()
+	f := e.readSharedUsers()
+	f.Users = append(f.Users, testSharedUser(e.t, username, password, users.Role(role), modules))
+	e.writeSharedUsers(f)
+}
+
+func (e *testEnv) setModules(username string, modules []string) {
+	e.t.Helper()
+	f := e.readSharedUsers()
+	found := false
+	for i := range f.Users {
+		if f.Users[i].Username == username {
+			f.Users[i].Modules = modules
+			found = true
+		}
+	}
+	if !found {
+		e.t.Fatalf("Benutzer %q nicht gefunden", username)
+	}
+	e.writeSharedUsers(f)
+}
+
+func (e *testEnv) removeUser(username string) {
+	e.t.Helper()
+	f := e.readSharedUsers()
+	out := f.Users[:0]
+	for _, u := range f.Users {
+		if u.Username != username {
+			out = append(out, u)
+		}
+	}
+	f.Users = out
+	e.writeSharedUsers(f)
 }
 
 func (e *testEnv) updateConfig(mut func(*config.Config)) {
@@ -254,19 +354,6 @@ func parseAuth(t *testing.T, body []byte) authResult {
 	return out
 }
 
-func (c *testClient) setup(username, password string) authResult {
-	c.t.Helper()
-	resp, body := c.postJSON("/api/setup", map[string]string{"username": username, "password": password})
-	expectStatus(c.t, resp, http.StatusCreated, body)
-	res := parseAuth(c.t, body)
-	if res.Username != username || res.Role != "admin" || res.CSRF == "" {
-		c.t.Fatalf("Setup-Antwort unerwartet: %+v", res)
-	}
-	c.csrf = res.CSRF
-	c.username = username
-	return res
-}
-
 func (c *testClient) login(username, password string) authResult {
 	c.t.Helper()
 	resp, body := c.postJSON("/api/login", map[string]string{"username": username, "password": password})
@@ -278,12 +365,6 @@ func (c *testClient) login(username, password string) authResult {
 	c.csrf = res.CSRF
 	c.username = username
 	return res
-}
-
-func (c *testClient) createUser(username, password, role string) {
-	c.t.Helper()
-	resp, body := c.postJSON("/api/admin/users", map[string]string{"username": username, "password": password, "role": role})
-	expectStatus(c.t, resp, http.StatusCreated, body)
 }
 
 func decodeEntries(t *testing.T, body []byte) []storage.Entry {
@@ -319,38 +400,6 @@ func hasEntry(entries []storage.Entry, name string) bool {
 	return false
 }
 
-func findUser(users []adminUserView, name string) *adminUserView {
-	for i := range users {
-		if users[i].Username == name {
-			return &users[i]
-		}
-	}
-	return nil
-}
-
-func findKept(folders []keptFolderView, name string) *keptFolderView {
-	for i := range folders {
-		if folders[i].Username == name {
-			return &folders[i]
-		}
-	}
-	return nil
-}
-
-func (c *testClient) adminUsers() adminUsersResponse {
-	c.t.Helper()
-	resp, body := c.get("/api/admin/users")
-	expectStatus(c.t, resp, http.StatusOK, body)
-	if strings.Contains(string(body), "password_hash") {
-		c.t.Fatalf("Admin-Antwort enthält password_hash")
-	}
-	var out adminUsersResponse
-	if err := json.Unmarshal(body, &out); err != nil {
-		c.t.Fatalf("Admin-Antwort ist kein JSON: %v (%s)", err, truncateText(string(body), 300))
-	}
-	return out
-}
-
 func (e *testEnv) directPost(remoteAddr, path, jsonBody, csrf string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(jsonBody))
 	req.Header.Set("Content-Type", "application/json")
@@ -363,7 +412,7 @@ func (e *testEnv) directPost(remoteAddr, path, jsonBody, csrf string) *httptest.
 	return rec
 }
 
-func TestSetupLoginLogout(t *testing.T) {
+func TestLoginLogout(t *testing.T) {
 	e := newTestEnv(t, nil, nil)
 	anon := e.newClient()
 
@@ -374,11 +423,11 @@ func TestSetupLoginLogout(t *testing.T) {
 
 	resp, body = anon.get("/")
 	expectStatus(t, resp, http.StatusOK, body)
-	expectContains(t, body, "Ersten Administrator anlegen", `data-page="setup"`, "/static/app.css", "/static/app.js")
-	expectNotContains(t, body, "http://", "https://")
+	expectContains(t, body, "Anmelden", `data-page="login"`, "/static/app.css", "/static/app.js")
+	expectNotContains(t, body, "Ersten Administrator anlegen", `data-page="setup"`, `href="/admin"`, "http://", "https://")
 
 	admin := e.newClient()
-	first := admin.setup("admin", "geheim123")
+	first := admin.login("admin", "geheim123")
 	if first.Username != "admin" || first.Role != "admin" {
 		t.Fatalf("Erster Benutzer ist nicht Admin: %+v", first)
 	}
@@ -389,9 +438,18 @@ func TestSetupLoginLogout(t *testing.T) {
 		t.Fatalf("/api/me = %+v", me)
 	}
 
-	// Ein zweites Setup ist nicht erlaubt.
+	// Eigene Benutzerverwaltung, Setup und Admin-Seite gibt es nicht mehr.
 	resp, body = anon.postJSON("/api/setup", map[string]string{"username": "zweiter", "password": "geheim123"})
-	expectError(t, resp, body, http.StatusConflict)
+	expectError(t, resp, body, http.StatusNotFound)
+	resp, body = admin.get("/admin")
+	expectStatus(t, resp, http.StatusNotFound, body)
+	expectContains(t, body, "Diese Seite gibt es nicht.")
+	for _, p := range []string{"/api/admin/users", "/api/admin/users/password", "/api/admin/users/delete", "/api/admin/kept-folders/delete"} {
+		resp, body = admin.get(p)
+		expectError(t, resp, body, http.StatusNotFound)
+		resp, body = admin.postJSON(p, map[string]string{})
+		expectError(t, resp, body, http.StatusNotFound)
+	}
 
 	// Falsche Anmeldung: gleiche Meldung für falsches Passwort und unbekannten Namen.
 	loginClient := e.newClient()
@@ -457,13 +515,13 @@ func TestSessionCookieSecureWithHTTPS(t *testing.T) {
 	}
 	client := tlsSrv.Client()
 	client.Jar = jar
-	resp, err := client.Post(tlsSrv.URL+"/api/setup", "application/json", strings.NewReader(`{"username":"admin","password":"geheim123"}`))
+	resp, err := client.Post(tlsSrv.URL+"/api/login", "application/json", strings.NewReader(`{"username":"admin","password":"geheim123"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	body, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	expectStatus(t, resp, http.StatusCreated, body)
+	expectStatus(t, resp, http.StatusOK, body)
 
 	var cookie *http.Cookie
 	for _, c := range resp.Cookies() {
@@ -481,7 +539,7 @@ func TestSessionCookieSecureWithHTTPS(t *testing.T) {
 
 func TestSessionCookieSecureBehindTLSProxy(t *testing.T) {
 	e := newTestEnv(t, nil, nil)
-	req, err := http.NewRequest(http.MethodPost, e.ts.URL+"/api/setup", strings.NewReader(`{"username":"admin","password":"geheim123"}`))
+	req, err := http.NewRequest(http.MethodPost, e.ts.URL+"/api/login", strings.NewReader(`{"username":"admin","password":"geheim123"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -493,7 +551,7 @@ func TestSessionCookieSecureBehindTLSProxy(t *testing.T) {
 	}
 	body, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	expectStatus(t, resp, http.StatusCreated, body)
+	expectStatus(t, resp, http.StatusOK, body)
 	var cookie *http.Cookie
 	for _, c := range resp.Cookies() {
 		if c.Name == sessionCookieName {
@@ -508,7 +566,7 @@ func TestSessionCookieSecureBehindTLSProxy(t *testing.T) {
 func TestSessionExpiresAfterIdle(t *testing.T) {
 	e := newTestEnv(t, nil, nil)
 	admin := e.newClient()
-	admin.setup("admin", "geheim123")
+	admin.login("admin", "geheim123")
 
 	e.clock.Advance(11 * time.Hour)
 	resp, body := admin.get("/api/me")
@@ -530,7 +588,7 @@ func TestSessionExpiresAfterIdle(t *testing.T) {
 func TestSessionSurvivesRestart(t *testing.T) {
 	e := newTestEnv(t, nil, nil)
 	admin := e.newClient()
-	first := admin.setup("admin", "geheim123")
+	first := admin.login("admin", "geheim123")
 
 	// Sitzungsdatei: Rechte 0600 und kein Klartext-Token.
 	u, _ := url.Parse(e.ts.URL)
@@ -561,7 +619,7 @@ func TestSessionSurvivesRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	restarted, err := New(store, Options{Now: e.clock.Now, Logger: quiet})
+	restarted, err := New(store, Options{Now: e.clock.Now, Logger: quiet, UsersPath: e.usersPath})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -591,7 +649,7 @@ func TestSessionSurvivesRestart(t *testing.T) {
 	expectError(t, resp, body, http.StatusUnauthorized)
 
 	// Auch nach einem weiteren Neustart bleibt die Sitzung beendet.
-	restarted2, err := New(store, Options{Now: e.clock.Now, Logger: quiet})
+	restarted2, err := New(store, Options{Now: e.clock.Now, Logger: quiet, UsersPath: e.usersPath})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -610,11 +668,7 @@ func TestLoginRateLimit(t *testing.T) {
 	const ip1 = "198.51.100.10:4321"
 	const ip2 = "198.51.100.11:4321"
 
-	rec := e.directPost(ip1, "/api/setup", `{"username":"admin","password":"geheim123"}`, "")
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("Setup: Status %d, Antwort %s", rec.Code, rec.Body.String())
-	}
-
+	var rec *httptest.ResponseRecorder
 	for i := 0; i < 5; i++ {
 		rec = e.directPost(ip1, "/api/login", `{"username":"admin","password":"falsch123"}`, "")
 		if rec.Code != http.StatusUnauthorized {
@@ -658,8 +712,8 @@ func TestLoginRateLimit(t *testing.T) {
 func TestPermissionsPrivateFoldersAndLiveConfig(t *testing.T) {
 	e := newTestEnv(t, nil, nil)
 	admin := e.newClient()
-	admin.setup("admin", "geheim123")
-	admin.createUser("berta", "geheim123", "user")
+	admin.login("admin", "geheim123")
+	e.addUser("berta", "geheim123", "user", []string{"file-cloud"})
 	berta := e.newClient()
 	berta.login("berta", "geheim123")
 	anon := e.newClient()
@@ -733,41 +787,20 @@ func TestPermissionsPrivateFoldersAndLiveConfig(t *testing.T) {
 	expectContains(t, body, "Privater Ordner von berta", `data-scope="user:berta"`)
 	resp, body = admin.get("/")
 	expectStatus(t, resp, http.StatusOK, body)
-	expectContains(t, body, "Meine Dateien", "data-page=\"files\"", `data-scope="shared"`, `data-my-folder="private"`, `data-my-label="admin"`, "Verwaltung")
-	expectNotContains(t, body, "secret.txt")
+	expectContains(t, body, "Meine Dateien", "data-page=\"files\"", `data-scope="shared"`, `data-my-folder="private"`, `data-my-label="admin"`, "Benutzer verwaltest du in OldPC2Cloud unter Benutzerverwaltung.")
+	expectNotContains(t, body, "secret.txt", `href="/admin"`)
 
-	// Admin-API: nur für Admins, keine Passwort-Hashes, Größen sichtbar.
+	// Eigene Verwaltungs-API und Admin-Seite gibt es nicht mehr.
 	resp, body = admin.get("/api/admin/users")
-	expectStatus(t, resp, http.StatusOK, body)
-	expectNotContains(t, body, "password_hash", "geheim123")
-	var overview adminUsersResponse
-	if err := json.Unmarshal(body, &overview); err != nil {
-		t.Fatalf("Admin-API: %v", err)
-	}
-	bv := findUser(overview.Users, "berta")
-	if bv == nil || bv.PrivateSize == nil || *bv.PrivateSize != int64(len("nur berta")) || !bv.PrivateExists {
-		t.Fatalf("Berta in Admin-API = %+v", bv)
-	}
-	if av := findUser(overview.Users, "admin"); av == nil || av.PrivateSize == nil || *av.PrivateSize != int64(len("nur admin")) {
-		t.Fatalf("Admin in Admin-API = %+v", av)
-	}
-	if len(overview.KeptFolders) != 0 {
-		t.Fatalf("KeptFolders sollte leer sein: %+v", overview.KeptFolders)
-	}
-	resp, body = berta.get("/api/admin/users")
-	expectError(t, resp, body, http.StatusForbidden)
-	resp, body = anon.get("/api/admin/users")
-	expectError(t, resp, body, http.StatusUnauthorized)
-
-	// Admins Seite.
+	expectError(t, resp, body, http.StatusNotFound)
+	resp, body = admin.postJSON("/api/admin/users", map[string]string{"username": "x", "password": "geheim123", "role": "user"})
+	expectError(t, resp, body, http.StatusNotFound)
 	resp, body = admin.get("/admin")
-	expectStatus(t, resp, http.StatusOK, body)
-	expectContains(t, body, "Modul-Einstellungen", "Benutzer anlegen", "Passwort setzen", "privaten Ordner mitlöschen", "Aufbewahrte Ordner")
+	expectStatus(t, resp, http.StatusNotFound, body)
 	resp, body = berta.get("/admin")
-	expectStatus(t, resp, http.StatusForbidden, body)
-	expectContains(t, body, "nur für Administratoren")
+	expectStatus(t, resp, http.StatusNotFound, body)
 	resp, body = anon.get("/admin")
-	expectStatus(t, resp, http.StatusForbidden, body)
+	expectStatus(t, resp, http.StatusNotFound, body)
 
 	// public_read_only wird ohne Neustart gelesen.
 	e.updateConfig(func(c *config.Config) { c.PublicReadOnly = true })
@@ -811,18 +844,6 @@ func TestPermissionsPrivateFoldersAndLiveConfig(t *testing.T) {
 	if entries := admin.listFiles("user:admin", ""); len(entries) != 1 || entries[0].Name != "admin.txt" {
 		t.Fatalf("Eigener Ordner bei admin_can_see_private=false = %v", entryNames(entries))
 	}
-	overview = admin.adminUsers()
-	bv = findUser(overview.Users, "berta")
-	if bv == nil || bv.PrivateSize != nil || bv.PrivateExists {
-		t.Fatalf("Berta sollte ausgeblendet sein: %+v", bv)
-	}
-	if av := findUser(overview.Users, "admin"); av == nil || av.PrivateSize == nil {
-		t.Fatalf("Eigene Größe sollte sichtbar bleiben: %+v", av)
-	}
-	if len(overview.KeptFolders) != 0 {
-		t.Fatalf("Aufbewahrte Ordner sollten ausgeblendet sein")
-	}
-
 	// Zurückschalten wirkt sofort.
 	e.updateConfig(func(c *config.Config) { c.PublicReadOnly = false; c.AdminCanSeePrivate = true })
 	resp, body = anon.get("/api/files?scope=shared")
@@ -832,189 +853,221 @@ func TestPermissionsPrivateFoldersAndLiveConfig(t *testing.T) {
 	}
 }
 
-type storedUserFile struct {
-	Users []struct {
-		Username     string `json:"username"`
-		PasswordHash string `json:"password_hash"`
-		Role         string `json:"role"`
-	} `json:"users"`
-}
-
-func TestAdminUserManagement(t *testing.T) {
+func TestSharedUserListAccess(t *testing.T) {
 	e := newTestEnv(t, nil, nil)
-	admin := e.newClient()
-	admin.setup("admin", "geheim123")
-	carl := e.newClient()
+	e.addUser("berta", "geheim123", "user", []string{"file-cloud"})
+	e.addUser("carl", "geheim123", "user", []string{"anderes-modul"})
+	e.addUser("dora", "geheim123", "user", []string{"*"})
+
+	// Falsches Passwort und unbekannter Benutzer: gleiche Antwort.
 	anon := e.newClient()
+	resp, body := anon.postJSON("/api/login", map[string]string{"username": "berta", "password": "falsch123"})
+	wrongPassword := expectError(t, resp, body, http.StatusUnauthorized)
+	resp, body = anon.postJSON("/api/login", map[string]string{"username": "gibtsnicht", "password": "falsch123"})
+	unknownUser := expectError(t, resp, body, http.StatusUnauthorized)
+	if wrongPassword != unknownUser {
+		t.Fatalf("Fehlermeldungen unterscheiden sich: %q gegen %q", wrongPassword, unknownUser)
+	}
+	// Falsches Passwort auch bei fehlendem Modulzugriff: 401, kein Hinweis auf den Benutzer.
+	resp, body = anon.postJSON("/api/login", map[string]string{"username": "carl", "password": "falsch123"})
+	expectError(t, resp, body, http.StatusUnauthorized)
 
-	resp, body := admin.postJSON("/api/admin/users", map[string]string{"username": "Carl", "password": "geheim123", "role": "user"})
-	expectError(t, resp, body, http.StatusBadRequest)
-	resp, body = admin.postJSON("/api/admin/users", map[string]string{"username": "carl", "password": "kurz", "role": "user"})
-	expectError(t, resp, body, http.StatusBadRequest)
-	resp, body = admin.postJSON("/api/admin/users", map[string]string{"username": "carl", "password": "geheim123", "role": "chef"})
-	expectError(t, resp, body, http.StatusBadRequest)
-	resp, body = admin.postJSON("/api/admin/users", map[string]string{"username": "carl", "password": "geheim123", "role": "user"})
-	expectStatus(t, resp, http.StatusCreated, body)
-	expectNotContains(t, body, "geheim123", "password_hash")
-	expectContains(t, body, `"username":"carl"`, `"role":"user"`)
-	resp, body = admin.postJSON("/api/admin/users", map[string]string{"username": "carl", "password": "geheim123", "role": "user"})
-	expectError(t, resp, body, http.StatusConflict)
-
-	// users.json: 0600, kein Klartext, bcrypt-Hash.
-	usersPath := filepath.Join(e.dataDir, "users.json")
-	info, err := os.Stat(usersPath)
-	if err != nil {
-		t.Fatalf("users.json fehlt: %v", err)
+	// Kein Zugriff auf file-cloud: 403 mit eigener Meldung, kein Sitzungs-Cookie.
+	resp, body = anon.postJSON("/api/login", map[string]string{"username": "carl", "password": "geheim123"})
+	if msg := expectError(t, resp, body, http.StatusForbidden); msg != noAccessMessage {
+		t.Fatalf("Meldung ohne Zugriff = %q", msg)
 	}
-	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
-		t.Errorf("Dateimodus von users.json = %o, erwartet 600", info.Mode().Perm())
-	}
-	raw, err := os.ReadFile(usersPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(raw), "geheim123") {
-		t.Fatalf("users.json enthält ein Klartext-Passwort")
-	}
-	var stored storedUserFile
-	if err := json.Unmarshal(raw, &stored); err != nil {
-		t.Fatalf("users.json ungültig: %v", err)
-	}
-	if len(stored.Users) != 2 {
-		t.Fatalf("users.json enthält %d Benutzer, erwartet 2", len(stored.Users))
-	}
-	for _, u := range stored.Users {
-		if !strings.HasPrefix(u.PasswordHash, "$2") {
-			t.Errorf("Hash von %s ist kein bcrypt-Hash", u.Username)
+	for _, c := range resp.Cookies() {
+		if c.Name == sessionCookieName && c.Value != "" {
+			t.Fatalf("Kein Zugriff darf kein Sitzungs-Cookie setzen: %+v", c)
 		}
 	}
 
-	// Übersicht: Benutzer sieht keinen Verwaltungslink, Admin schon.
-	carl.login("carl", "geheim123")
-	resp, body = carl.get("/")
-	expectStatus(t, resp, http.StatusOK, body)
-	expectContains(t, body, "Meine Dateien", `data-my-folder="private"`, `data-my-label="carl"`)
-	expectNotContains(t, body, `href="/admin"`, "Verwaltung")
-	resp, body = admin.get("/")
-	expectStatus(t, resp, http.StatusOK, body)
-	expectContains(t, body, "Meine Dateien", `data-my-folder="private"`, `href="/admin"`, "Verwaltung")
-
-	resp, body = carl.upload("private", "", []testFile{{Name: "geheim.txt", Content: "carls datei"}})
-	expectStatus(t, resp, http.StatusCreated, body)
-
-	// Nicht-Admins dürfen die Verwaltungs-API nicht benutzen.
-	resp, body = carl.get("/api/admin/users")
-	expectError(t, resp, body, http.StatusForbidden)
-	resp, body = carl.postJSON("/api/admin/users", map[string]string{"username": "x1", "password": "geheim123", "role": "user"})
-	expectError(t, resp, body, http.StatusForbidden)
-	resp, body = carl.postJSON("/api/admin/users/password", map[string]string{"username": "admin", "password": "uebernommen1"})
-	expectError(t, resp, body, http.StatusForbidden)
-	resp, body = carl.postJSON("/api/admin/users/delete", map[string]any{"username": "admin"})
-	expectError(t, resp, body, http.StatusForbidden)
-	resp, body = anon.postJSON("/api/admin/users", map[string]string{"username": "x1", "password": "geheim123", "role": "user"})
+	// Leeres Passwort-Feld in der Liste: Anmeldung wird abgelehnt.
+	f := e.readSharedUsers()
+	f.Users = append(f.Users, users.User{Username: "leer", Role: users.RoleUser, PasswordHash: "", Modules: []string{"file-cloud"}, CreatedAt: "2026-12-21T12:00:00Z", UpdatedAt: "2026-12-21T12:00:00Z"})
+	e.writeSharedUsers(f)
+	resp, body = anon.postJSON("/api/login", map[string]string{"username": "leer", "password": ""})
+	expectError(t, resp, body, http.StatusUnauthorized)
+	resp, body = anon.postJSON("/api/login", map[string]string{"username": "leer", "password": "geheim123"})
+	expectError(t, resp, body, http.StatusUnauthorized)
+	// Schwacher bcrypt-Hash (Kosten 4) wird abgelehnt.
+	weak, err := bcrypt.GenerateFromPassword([]byte("geheim123"), 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f = e.readSharedUsers()
+	f.Users = append(f.Users, users.User{Username: "schwach", Role: users.RoleUser, PasswordHash: string(weak), Modules: []string{"file-cloud"}, CreatedAt: "2026-12-21T12:00:00Z", UpdatedAt: "2026-12-21T12:00:00Z"})
+	e.writeSharedUsers(f)
+	resp, body = anon.postJSON("/api/login", map[string]string{"username": "schwach", "password": "geheim123"})
 	expectError(t, resp, body, http.StatusUnauthorized)
 
-	// Passwort setzen: Regeln, unbekannter Benutzer, Erfolg und Sitzungswiderruf.
-	resp, body = admin.postJSON("/api/admin/users/password", map[string]string{"username": "carl", "password": "kurz"})
-	expectError(t, resp, body, http.StatusBadRequest)
-	resp, body = admin.postJSON("/api/admin/users/password", map[string]string{"username": "niemand", "password": "neuespass1"})
-	expectError(t, resp, body, http.StatusNotFound)
-	resp, body = admin.postJSON("/api/admin/users/password", map[string]string{"username": "carl", "password": "neuespass1"})
-	expectStatus(t, resp, http.StatusOK, body)
-	resp, body = carl.get("/api/me")
-	expectError(t, resp, body, http.StatusUnauthorized)
-	resp, body = carl.postJSON("/api/login", map[string]string{"username": "carl", "password": "geheim123"})
-	expectError(t, resp, body, http.StatusUnauthorized)
-	carl.login("carl", "neuespass1")
-	resp, body = carl.upload("private", "", []testFile{{Name: "bleibt.txt", Content: "noch da"}})
-	expectStatus(t, resp, http.StatusCreated, body)
-
-	// Löschen und privaten Ordner aufbewahren.
-	raw, _ = os.ReadFile(usersPath)
-	expectNotContains(t, raw, "neuespass1")
-	resp, body = admin.postJSON("/api/admin/users/delete", map[string]any{"username": "carl", "delete_folder": false})
-	expectStatus(t, resp, http.StatusOK, body)
-	expectContains(t, body, `"folder_deleted":false`)
-	resp, body = carl.get("/api/me")
-	expectError(t, resp, body, http.StatusUnauthorized)
-	resp, body = carl.postJSON("/api/login", map[string]string{"username": "carl", "password": "neuespass1"})
-	expectError(t, resp, body, http.StatusUnauthorized)
-
-	carlFolder := filepath.Join(e.dataDir, "cloud", "private", "carl")
-	if _, err := os.Stat(filepath.Join(carlFolder, "bleibt.txt")); err != nil {
-		t.Fatalf("Privater Ordner von carl wurde nicht aufbewahrt: %v", err)
-	}
-	overview := admin.adminUsers()
-	if len(overview.Users) != 1 || overview.Users[0].Username != "admin" {
-		t.Fatalf("Benutzer nach dem Löschen = %+v", overview.Users)
-	}
-	kept := findKept(overview.KeptFolders, "carl")
-	if kept == nil || kept.Size != int64(len("carls datei")+len("noch da")) {
-		t.Fatalf("Aufbewahrter Ordner = %+v", kept)
-	}
-	// Admin kann den aufbewahrten Ordner ausdrücklich öffnen.
-	if entries := admin.listFiles("user:carl", ""); len(entries) != 2 || !hasEntry(entries, "bleibt.txt") || !hasEntry(entries, "geheim.txt") {
-		t.Fatalf("Aufbewahrter Ordner = %v", entryNames(entries))
-	}
-	resp, body = admin.postJSON("/api/admin/kept-folders/delete", map[string]string{"username": "carl"})
-	expectStatus(t, resp, http.StatusOK, body)
-	if _, err := os.Stat(carlFolder); !os.IsNotExist(err) {
-		t.Fatalf("Aufbewahrter Ordner wurde nicht gelöscht: %v", err)
-	}
-	if overview = admin.adminUsers(); findKept(overview.KeptFolders, "carl") != nil {
-		t.Fatalf("Gelöschter aufbewahrter Ordner ist noch in der Liste")
-	}
-
-	// Löschen mit "Ordner mitlöschen".
-	admin.createUser("dora", "geheim123", "user")
+	// Rolle user mit "*" in modules ist in file-cloud Administrator.
 	dora := e.newClient()
-	dora.login("dora", "geheim123")
-	resp, body = dora.upload("private", "", []testFile{{Name: "weg.txt", Content: "weg"}})
+	login := dora.login("dora", "geheim123")
+	if login.Role != "user" {
+		t.Fatalf("Dora-Rolle = %q", login.Role)
+	}
+	berta := e.newClient()
+	berta.login("berta", "geheim123")
+	resp, body = berta.upload("private", "", []testFile{{Name: "geheim.txt", Content: "nur berta"}})
 	expectStatus(t, resp, http.StatusCreated, body)
-	resp, body = admin.postJSON("/api/admin/users/delete", map[string]any{"username": "dora", "delete_folder": true})
-	expectStatus(t, resp, http.StatusOK, body)
-	expectContains(t, body, `"folder_deleted":true`)
-	if _, err := os.Stat(filepath.Join(e.dataDir, "cloud", "private", "dora")); !os.IsNotExist(err) {
-		t.Fatalf("Privater Ordner von dora wurde nicht mitgelöscht: %v", err)
+	if entries := dora.listFiles("user:berta", ""); len(entries) != 1 || entries[0].Name != "geheim.txt" {
+		t.Fatalf("Admin über * sieht user:berta nicht: %v", entryNames(entries))
 	}
-	resp, body = dora.get("/api/me")
+	resp, body = dora.get("/files?scope=user:berta")
+	expectStatus(t, resp, http.StatusOK, body)
+	expectContains(t, body, "Privater Ordner von berta")
+
+	// Rechte werden bei jeder Anfrage neu gelesen. Modul-Zugriff entzogen:
+	e.setModules("berta", []string{"anderes-modul"})
+	resp, body = berta.get("/api/me")
+	if msg := expectError(t, resp, body, http.StatusForbidden); msg != noAccessMessage {
+		t.Fatalf("Meldung nach Entzug = %q", msg)
+	}
+	// Sitzung wurde verworfen: auch nach Wiederherstellung ist die alte Sitzung ungültig.
+	e.setModules("berta", []string{"file-cloud"})
+	resp, body = berta.get("/api/me")
 	expectError(t, resp, body, http.StatusUnauthorized)
 
-	// Letzter Admin darf sich nicht selbst löschen.
-	resp, body = admin.postJSON("/api/admin/users/delete", map[string]any{"username": "admin"})
-	errMsg := expectError(t, resp, body, http.StatusConflict)
-	if !strings.Contains(errMsg, "letzte Administrator") {
-		t.Fatalf("Meldung beim letzten Admin = %q", errMsg)
+	// Neue Anmeldung ohne Modulzugriff: 403.
+	e.setModules("berta", []string{})
+	resp, body = berta.postJSON("/api/login", map[string]string{"username": "berta", "password": "geheim123"})
+	if msg := expectError(t, resp, body, http.StatusForbidden); msg != noAccessMessage {
+		t.Fatalf("Meldung ohne Module = %q", msg)
+	}
+
+	e.setModules("berta", []string{"file-cloud"})
+	berta.login("berta", "geheim123")
+	// Startseite mit entzogenem Zugriff: 403-Anmeldeseite mit Meldung, Sitzung verworfen.
+	e.setModules("berta", []string{})
+	resp, body = berta.get("/")
+	expectStatus(t, resp, http.StatusForbidden, body)
+	expectContains(t, body, noAccessMessage, `data-page="login"`)
+	resp, body = berta.get("/api/me")
+	expectError(t, resp, body, http.StatusUnauthorized)
+	e.setModules("berta", []string{"file-cloud"})
+
+	// Gelöschter Benutzer ohne Sitzung: Anmeldung wird abgelehnt.
+	ohne := e.newClient()
+	e.removeUser("carl")
+	resp, body = ohne.postJSON("/api/login", map[string]string{"username": "carl", "password": "geheim123"})
+	if msg := expectError(t, resp, body, http.StatusUnauthorized); msg != wrongPassword {
+		t.Fatalf("Gelöschter Benutzer: Meldung %q", msg)
+	}
+
+	// Gelöschter Benutzer mit Sitzung: 403, Sitzung verworfen, privater Ordner bleibt.
+	berta.login("berta", "geheim123")
+	e.removeUser("berta")
+	resp, body = berta.get("/api/files?scope=private")
+	if msg := expectError(t, resp, body, http.StatusForbidden); msg != noAccessMessage {
+		t.Fatalf("Meldung nach Löschen = %q", msg)
+	}
+	resp, body = berta.get("/api/me")
+	expectError(t, resp, body, http.StatusUnauthorized)
+	bertaFolder := filepath.Join(e.dataDir, "cloud", "private", "berta")
+	if _, err := os.Stat(filepath.Join(bertaFolder, "geheim.txt")); err != nil {
+		t.Fatalf("Privater Ordner von berta wurde nicht aufbewahrt: %v", err)
+	}
+}
+
+func TestSharedUserListFileErrors(t *testing.T) {
+	e := newTestEnv(t, nil, nil)
+	admin := e.newClient()
+	admin.login("admin", "geheim123")
+	valid := e.readSharedUsers()
+	validData, err := json.MarshalIndent(valid, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Alte users.json im Datenordner wird ignoriert.
+	legacy := filepath.Join(e.dataDir, "users.json")
+	legacyList := users.File{Version: 1, AdminUsername: "legacy", Users: []users.User{testSharedUser(t, "legacy", "geheim123", users.RoleAdmin, []string{"*"})}}
+	legacyData, err := json.MarshalIndent(legacyList, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacy, legacyData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	anon := e.newClient()
+	resp, body := anon.postJSON("/api/login", map[string]string{"username": "legacy", "password": "geheim123"})
+	expectError(t, resp, body, http.StatusUnauthorized)
+
+	checkBroken := func(name string) {
+		t.Helper()
+		resp, body := admin.get("/api/me")
+		if msg := expectError(t, resp, body, http.StatusInternalServerError); msg != usersUnavailableMessage {
+			t.Fatalf("%s: Meldung bestehende Sitzung = %q", name, msg)
+		}
+		client := e.newClient()
+		resp, body = client.postJSON("/api/login", map[string]string{"username": "admin", "password": "geheim123"})
+		if msg := expectError(t, resp, body, http.StatusInternalServerError); msg != usersUnavailableMessage {
+			t.Fatalf("%s: Meldung Anmeldung = %q", name, msg)
+		}
+		resp, body = client.get("/")
+		expectStatus(t, resp, http.StatusInternalServerError, body)
+		expectContains(t, body, usersUnavailableMessage)
+	}
+
+	// Datei fehlt.
+	if err := os.Remove(e.usersPath); err != nil {
+		t.Fatal(err)
+	}
+	checkBroken("fehlende Datei")
+	// Datei ungültig.
+	if err := os.WriteFile(e.usersPath, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checkBroken("ungültiges JSON")
+	// Falsche Schema-Version.
+	bad := valid
+	bad.Version = 2
+	data, err := json.MarshalIndent(bad, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(e.usersPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checkBroken("falsche Version")
+	// Unbekanntes Feld.
+	unknown := strings.Replace(string(validData), "\"version\": 1,", "\"version\": 1,\n  \"extra\": true,", 1)
+	if unknown == string(validData) {
+		t.Fatalf("Testliste hat das erwartete Format nicht")
+	}
+	if err := os.WriteFile(e.usersPath, []byte(unknown), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checkBroken("unbekanntes Feld")
+	// Ungültige Rolle.
+	bad = valid
+	bad.Users = append([]users.User(nil), valid.Users...)
+	bad.Users[0].Role = "chef"
+	data, err = json.MarshalIndent(bad, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(e.usersPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checkBroken("ungültige Rolle")
+
+	// Nach Wiederherstellung funktionieren Anmeldung und bestehende Sitzung wieder.
+	if err := os.WriteFile(e.usersPath, validData, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	resp, body = admin.get("/api/me")
 	expectStatus(t, resp, http.StatusOK, body)
-
-	// Mit einem zweiten Admin darf sich der erste Admin selbst löschen.
-	admin.createUser("ida", "geheim123", "admin")
-	ida := e.newClient()
-	ida.login("ida", "geheim123")
-	resp, body = ida.get("/api/admin/users")
-	expectStatus(t, resp, http.StatusOK, body)
-	resp, body = admin.postJSON("/api/admin/users/delete", map[string]any{"username": "admin", "delete_folder": true})
-	expectStatus(t, resp, http.StatusOK, body)
-	resp, body = admin.get("/api/me")
-	expectError(t, resp, body, http.StatusUnauthorized)
-	resp, body = admin.postJSON("/api/login", map[string]string{"username": "admin", "password": "geheim123"})
-	expectError(t, resp, body, http.StatusUnauthorized)
-
-	final := ida.adminUsers()
-	if findUser(final.Users, "admin") != nil || findUser(final.Users, "ida") == nil {
-		t.Fatalf("Benutzer nach Admin-Löschung = %+v", final.Users)
-	}
-	if findKept(final.KeptFolders, "admin") != nil {
-		t.Fatalf("Admin-Ordner hätte mitgelöscht werden müssen")
-	}
+	fresh := e.newClient()
+	fresh.login("admin", "geheim123")
 }
 
 func TestFilesAPI(t *testing.T) {
 	e := newTestEnv(t, nil, nil)
 	admin := e.newClient()
-	admin.setup("admin", "geheim123")
+	admin.login("admin", "geheim123")
 
 	// Mehrere Dateien in einem Upload.
 	resp, body := admin.upload("shared", "", []testFile{
@@ -1189,7 +1242,7 @@ func TestUploadRateLimit(t *testing.T) {
 		o.UploadBurst = 1
 	})
 	admin := e.newClient()
-	admin.setup("admin", "geheim123")
+	admin.login("admin", "geheim123")
 
 	resp, body := admin.upload("shared", "", []testFile{{Name: "eins.txt", Content: "1"}})
 	expectStatus(t, resp, http.StatusCreated, body)
@@ -1229,7 +1282,7 @@ func TestPagesAndStatic(t *testing.T) {
 	expectStatus(t, resp, http.StatusOK, body)
 
 	admin := e.newClient()
-	admin.setup("admin", "geheim123")
+	admin.login("admin", "geheim123")
 
 	resp, body = anon.get("/gibt-es-nicht")
 	expectStatus(t, resp, http.StatusNotFound, body)
@@ -1247,7 +1300,8 @@ func TestPagesAndStatic(t *testing.T) {
 
 	resp, body = admin.get("/?x=1")
 	expectStatus(t, resp, http.StatusOK, body)
-	expectContains(t, body, "Meine Dateien", "Verwaltung", `data-page="files"`, `data-scope="shared"`, `data-my-folder="private"`, `data-my-label="admin"`)
+	expectContains(t, body, "Meine Dateien", "data-page=\"files\"", `data-scope="shared"`, `data-my-folder="private"`, `data-my-label="admin"`, "Benutzer verwaltest du in OldPC2Cloud unter Benutzerverwaltung.")
+	expectNotContains(t, body, `href="/admin"`)
 	resp, body = admin.get("/files?scope=private")
 	expectStatus(t, resp, http.StatusOK, body)
 	expectContains(t, body, "Mein Ordner", `data-page="files"`, `data-scope="private"`, `data-can-write="true"`)

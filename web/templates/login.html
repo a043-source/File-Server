@@ -9,7 +9,7 @@
     <section class="card auth-card">
       <h1>File Cloud</h1>
       <p class="muted">Melde dich an, um deine Dateien zu sehen.</p>
-      <p class="message" data-message role="status" aria-live="polite"></p>
+      <p class="message{{if .Message}} error{{end}}" data-message role="status" aria-live="polite">{{.Message}}</p>
       <form data-form="login" class="stack">
         <label for="login-username">Benutzername</label>
         <input id="login-username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required>

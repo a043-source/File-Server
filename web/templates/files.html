@@ -21,6 +21,9 @@
     {{if not .Username}}
     <p class="notice">Nur Lesen: Der gemeinsame Ordner ist ohne Anmeldung sichtbar. <a href="/">Melde dich an</a>, um Dateien zu ändern.</p>
     {{end}}
+    {{if .Username}}
+    <p class="notice">Benutzer verwaltest du in OldPC2Cloud unter Benutzerverwaltung.</p>
+    {{end}}
 
     <p class="message" data-message role="status" aria-live="polite"></p>
 

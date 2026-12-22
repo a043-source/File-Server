@@ -1,21 +1,37 @@
-// Package users verwaltet Benutzer, Passwort-Hashes und users.json.
+// Package users liest die gemeinsame Benutzerliste von OldPC2Cloud.
+// Die Datei gehört OldPC2Cloud und wird von file-cloud nie verändert.
 package users
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
-	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
-	"time"
-	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
 )
 
-// Rolle eines Benutzers.
+const (
+	// DefaultPath ist der feste Pfad der gemeinsamen Benutzerliste.
+	DefaultPath = "/var/lib/oldpc2cloud/users.json"
+	// ModuleID ist der Modulname in der Liste.
+	ModuleID = "file-cloud"
+	// AllModules erlaubt alle Module.
+	AllModules = "*"
+
+	// CurrentVersion ist die unterstützte Schema-Version.
+	CurrentVersion = 1
+
+	maxFileBytes  = 1 << 20
+	minBcryptCost = 10
+)
+
+// Rolle eines Benutzers in der gemeinsamen Liste.
 type Role string
 
 const (
@@ -24,62 +40,160 @@ const (
 )
 
 var (
-	ErrInvalidUsername    = errors.New("ungültiger Benutzername")
-	ErrInvalidPassword    = errors.New("ungültiges Passwort")
-	ErrInvalidRole        = errors.New("ungültige Rolle")
-	ErrUserExists         = errors.New("Benutzer existiert bereits")
-	ErrUserNotFound       = errors.New("Benutzer nicht gefunden")
 	ErrInvalidCredentials = errors.New("Anmeldung fehlgeschlagen")
-	ErrLastAdmin          = errors.New("letzter Administrator")
-	ErrUsersExist         = errors.New("es gibt bereits Benutzer")
+	ErrNoAccess           = errors.New("Kein Zugriff auf dieses Modul")
+	ErrUserNotFound       = errors.New("Benutzer nicht gefunden")
+	ErrUnavailable        = errors.New("Benutzerliste nicht verfügbar")
+	ErrInvalidFile        = errors.New("Benutzerliste ist ungültig")
 )
 
-var usernamePattern = regexp.MustCompile(`^[a-z0-9_-][a-z0-9._-]{1,31}$`)
+var (
+	usernamePattern = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+	modulePattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,31}$`)
+)
 
-// User wird in users.json gespeichert. Ein Klartext-Passwort wird nie gespeichert.
+// User ist ein Konto aus der gemeinsamen Liste.
 type User struct {
-	Username     string    `json:"username"`
-	PasswordHash string    `json:"password_hash"`
-	Role         Role      `json:"role"`
-	CreatedAt    time.Time `json:"created_at"`
+	Username     string   `json:"username"`
+	Role         Role     `json:"role"`
+	PasswordHash string   `json:"password_hash"`
+	Modules      []string `json:"modules"`
+	CreatedAt    string   `json:"created_at"`
+	UpdatedAt    string   `json:"updated_at"`
 }
 
-type userFile struct {
-	Users []User `json:"users"`
+// IsAdmin meldet, ob der Benutzer in file-cloud Administrator ist:
+// role "admin" oder "*" in modules.
+func (u User) IsAdmin() bool {
+	return u.Role == RoleAdmin || containsModule(u.Modules, AllModules)
+}
+
+// Allowed meldet, ob der Benutzer auf das Modul zugreifen darf.
+func (u User) Allowed(module string) bool {
+	if u.IsAdmin() {
+		return true
+	}
+	return containsModule(u.Modules, module)
+}
+
+func containsModule(modules []string, module string) bool {
+	for _, m := range modules {
+		if m == module {
+			return true
+		}
+	}
+	return false
+}
+
+// File ist der vollständige Inhalt von users.json.
+type File struct {
+	Version       int    `json:"version"`
+	AdminUsername string `json:"admin_username"`
+	Users         []User `json:"users"`
+}
+
+// Find liefert einen Benutzer aus der Liste.
+func (f *File) Find(username string) (*User, bool) {
+	if f == nil {
+		return nil, false
+	}
+	for i := range f.Users {
+		if f.Users[i].Username == username {
+			return &f.Users[i], true
+		}
+	}
+	return nil, false
 }
 
 // ValidateUsername prüft die Regeln für Benutzernamen.
 func ValidateUsername(name string) error {
 	if !usernamePattern.MatchString(name) {
-		return ErrInvalidUsername
+		return fmt.Errorf("%w: ungültiger Benutzername", ErrInvalidFile)
 	}
 	return nil
 }
 
-// ValidatePassword verlangt mindestens 8 Zeichen und höchstens 72 Bytes (bcrypt).
-func ValidatePassword(password string) error {
-	if utf8.RuneCountInString(password) < 8 || len(password) > 72 {
-		return ErrInvalidPassword
+// Validate prüft Schema und alle Einträge der Liste.
+func (f *File) Validate() error {
+	if f == nil {
+		return fmt.Errorf("%w: Liste fehlt", ErrInvalidFile)
+	}
+	if f.Version != CurrentVersion {
+		return fmt.Errorf("%w: Schema-Version %d wird nicht unterstützt", ErrInvalidFile, f.Version)
+	}
+	if f.Users == nil {
+		return fmt.Errorf("%w: users fehlt", ErrInvalidFile)
+	}
+	seen := make(map[string]bool, len(f.Users))
+	for i := range f.Users {
+		u := &f.Users[i]
+		if err := ValidateUsername(u.Username); err != nil {
+			return fmt.Errorf("%w: Eintrag %d", ErrInvalidFile, i)
+		}
+		if seen[u.Username] {
+			return fmt.Errorf("%w: Benutzername doppelt", ErrInvalidFile)
+		}
+		seen[u.Username] = true
+		if u.Role != RoleAdmin && u.Role != RoleUser {
+			return fmt.Errorf("%w: Rolle von %q ungültig", ErrInvalidFile, u.Username)
+		}
+		if u.Modules == nil {
+			return fmt.Errorf("%w: modules von %q fehlt", ErrInvalidFile, u.Username)
+		}
+		for _, m := range u.Modules {
+			if m != AllModules && !modulePattern.MatchString(m) {
+				return fmt.Errorf("%w: Modul von %q ungültig", ErrInvalidFile, u.Username)
+			}
+		}
+	}
+	if f.AdminUsername != "" {
+		u, ok := f.Find(f.AdminUsername)
+		if !ok {
+			return fmt.Errorf("%w: admin_username fehlt in der Liste", ErrInvalidFile)
+		}
+		if u.Role != RoleAdmin {
+			return fmt.Errorf("%w: admin_username ist kein Administrator", ErrInvalidFile)
+		}
 	}
 	return nil
 }
 
-// ValidateRole prüft die Rolle.
-func ValidateRole(role string) error {
-	if Role(role) != RoleAdmin && Role(role) != RoleUser {
-		return ErrInvalidRole
+// Load liest die Benutzerliste. Eine fehlende, unlesbare oder ungültige Datei
+// ist ein Fehler; es gibt keinen Rückfall auf andere Daten.
+func Load(path string) (*File, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
-	return nil
+	if len(data) > maxFileBytes {
+		return nil, fmt.Errorf("%w: Datei zu groß", ErrInvalidFile)
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	var f File
+	if err := dec.Decode(&f); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidFile, err)
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return nil, fmt.Errorf("%w: zusätzliche Daten", ErrInvalidFile)
+	}
+	if err := f.Validate(); err != nil {
+		return nil, err
+	}
+	return &f, nil
 }
 
-// Store kapselt alle Zugriffe auf users.json.
-type Store struct {
-	mu sync.Mutex
-}
-
-// NewStore erstellt einen Benutzerspeicher.
-func NewStore() *Store {
-	return &Store{}
+// CheckPassword prüft ein Passwort gegen den bcrypt-Hash (Kosten >= 10).
+// Ein leerer oder fehlender Hash ergibt immer false.
+func CheckPassword(u User, password string) bool {
+	if u.PasswordHash == "" || password == "" {
+		return false
+	}
+	cost, err := bcrypt.Cost([]byte(u.PasswordHash))
+	if err != nil || cost < minBcryptCost {
+		return false
+	}
+	return bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)) == nil
 }
 
 var (
@@ -96,306 +210,78 @@ func dummyCompare(password string) {
 	_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
 }
 
-func filePath(dir string) string {
-	return filepath.Join(dir, "users.json")
+// Store liest die gemeinsame Benutzerliste bei jedem Zugriff neu von der
+// Platte. Änderungen in OldPC2Cloud wirken dadurch sofort.
+type Store struct {
+	path string
 }
 
-func load(dir string) (*userFile, error) {
-	data, err := os.ReadFile(filePath(dir))
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return &userFile{Users: []User{}}, nil
-		}
-		return nil, err
+// NewStore erstellt einen Lesespeicher. Ein leerer Pfad bedeutet DefaultPath.
+func NewStore(path string) *Store {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		path = DefaultPath
 	}
-	var f userFile
-	if err := json.Unmarshal(data, &f); err != nil {
-		return nil, fmt.Errorf("users.json ist ungültig: %w", err)
-	}
-	if f.Users == nil {
-		f.Users = []User{}
-	}
-	return &f, nil
+	return &Store{path: path}
 }
 
-func save(dir string, f *userFile) error {
-	data, err := json.MarshalIndent(f, "", "  ")
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
-	return writeFileAtomic(filePath(dir), data, 0o600)
+// Path liefert den Pfad der gelesenen Benutzerliste.
+func (s *Store) Path() string {
+	return s.path
 }
 
-func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, ".users-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	done := false
-	defer func() {
-		if !done {
-			_ = os.Remove(tmpName)
-		}
-	}()
-
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	// fsync, damit der Inhalt vor dem Umbenennen sicher auf dem Datenträger ist.
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return err
-	}
-	done = true
-	_ = os.Chmod(path, perm)
-	syncDir(dir)
-	return nil
+// Load liest die Liste neu.
+func (s *Store) Load() (*File, error) {
+	return Load(s.path)
 }
 
-func syncDir(dir string) {
-	d, err := os.Open(dir)
-	if err != nil {
-		return
-	}
-	_ = d.Sync()
-	_ = d.Close()
-}
-
-func newUser(username, hash string, role Role) User {
-	return User{
-		Username:     username,
-		PasswordHash: hash,
-		Role:         role,
-		CreatedAt:    time.Now().UTC(),
-	}
-}
-
-func find(users []User, username string) int {
-	for i := range users {
-		if users[i].Username == username {
-			return i
-		}
-	}
-	return -1
-}
-
-// Create legt einen Benutzer an. Ist es der erste Benutzer, wird er automatisch Admin.
-func (s *Store) Create(dir, username, password, role string) (User, error) {
-	if err := ValidateUsername(username); err != nil {
-		return User{}, err
-	}
-	if err := ValidatePassword(password); err != nil {
-		return User{}, err
-	}
-	if role == "" {
-		role = string(RoleUser)
-	}
-	if err := ValidateRole(role); err != nil {
-		return User{}, err
-	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+// Find liefert einen Benutzer aus der aktuellen Liste.
+func (s *Store) Find(username string) (User, error) {
+	f, err := s.Load()
 	if err != nil {
 		return User{}, err
 	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	f, err := load(dir)
-	if err != nil {
-		return User{}, err
+	u, ok := f.Find(username)
+	if !ok {
+		return User{}, ErrUserNotFound
 	}
-	if find(f.Users, username) >= 0 {
-		return User{}, ErrUserExists
-	}
-	if len(f.Users) == 0 {
-		role = string(RoleAdmin)
-	}
-	u := newUser(username, string(hash), Role(role))
-	f.Users = append(f.Users, u)
-	if err := save(dir, f); err != nil {
-		return User{}, err
-	}
-	return u, nil
+	return *u, nil
 }
 
-// CreateFirst legt den ersten Administrator an. Es darf noch kein Benutzer existieren.
-func (s *Store) CreateFirst(dir, username, password string) (User, error) {
-	if err := ValidateUsername(username); err != nil {
-		return User{}, err
-	}
-	if err := ValidatePassword(password); err != nil {
-		return User{}, err
-	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+// Authenticate prüft Benutzername und Passwort gegen die aktuelle Liste und
+// danach den Zugriff auf file-cloud.
+func (s *Store) Authenticate(username, password string) (User, error) {
+	f, err := s.Load()
 	if err != nil {
 		return User{}, err
 	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	f, err := load(dir)
-	if err != nil {
-		return User{}, err
-	}
-	if len(f.Users) > 0 {
-		return User{}, ErrUsersExist
-	}
-	u := newUser(username, string(hash), RoleAdmin)
-	f.Users = append(f.Users, u)
-	if err := save(dir, f); err != nil {
-		return User{}, err
-	}
-	return u, nil
-}
-
-// Authenticate prüft Benutzername und Passwort.
-func (s *Store) Authenticate(dir, username, password string) (User, error) {
-	s.mu.Lock()
-	f, err := load(dir)
-	if err != nil {
-		s.mu.Unlock()
-		return User{}, err
-	}
-	idx := find(f.Users, username)
-	var candidate User
-	if idx >= 0 {
-		candidate = f.Users[idx]
-	}
-	s.mu.Unlock()
-
-	if idx < 0 {
+	u, ok := f.Find(username)
+	if !ok {
 		dummyCompare(password)
 		return User{}, ErrInvalidCredentials
 	}
-	if bcrypt.CompareHashAndPassword([]byte(candidate.PasswordHash), []byte(password)) != nil {
+	candidate := *u
+	if candidate.PasswordHash == "" {
+		dummyCompare(password)
+		return User{}, ErrInvalidCredentials
+	}
+	if !CheckPassword(candidate, password) {
 		return User{}, ErrInvalidCredentials
 	}
 
-	// Erneut prüfen: Der Benutzer könnte während des bcrypt-Vergleichs
-	// gelöscht oder sein Passwort geändert worden sein.
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	f, err = load(dir)
+	// Erneut lesen: Der Eintrag könnte sich während des bcrypt-Vergleichs
+	// geändert haben.
+	f, err = s.Load()
 	if err != nil {
 		return User{}, err
 	}
-	idx = find(f.Users, username)
-	if idx < 0 || f.Users[idx].PasswordHash != candidate.PasswordHash {
+	u, ok = f.Find(username)
+	if !ok || u.PasswordHash != candidate.PasswordHash {
 		return User{}, ErrInvalidCredentials
 	}
-	return f.Users[idx], nil
-}
-
-// Get liefert einen Benutzer.
-func (s *Store) Get(dir, username string) (User, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	f, err := load(dir)
-	if err != nil {
-		return User{}, err
+	current := *u
+	if !current.Allowed(ModuleID) {
+		return current, ErrNoAccess
 	}
-	idx := find(f.Users, username)
-	if idx < 0 {
-		return User{}, ErrUserNotFound
-	}
-	return f.Users[idx], nil
-}
-
-// List liefert alle Benutzer.
-func (s *Store) List(dir string) ([]User, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	f, err := load(dir)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]User, len(f.Users))
-	copy(out, f.Users)
-	return out, nil
-}
-
-// HasUsers meldet, ob mindestens ein Benutzer existiert.
-func (s *Store) HasUsers(dir string) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	f, err := load(dir)
-	if err != nil {
-		return false, err
-	}
-	return len(f.Users) > 0, nil
-}
-
-// SetPassword setzt ein neues Passwort.
-func (s *Store) SetPassword(dir, username, password string) (User, error) {
-	if err := ValidatePassword(password); err != nil {
-		return User{}, err
-	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
-	if err != nil {
-		return User{}, err
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	f, err := load(dir)
-	if err != nil {
-		return User{}, err
-	}
-	idx := find(f.Users, username)
-	if idx < 0 {
-		return User{}, ErrUserNotFound
-	}
-	f.Users[idx].PasswordHash = string(hash)
-	if err := save(dir, f); err != nil {
-		return User{}, err
-	}
-	return f.Users[idx], nil
-}
-
-// Delete löscht einen Benutzer. Der letzte Administrator darf nicht gelöscht werden.
-func (s *Store) Delete(dir, username string) (User, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	f, err := load(dir)
-	if err != nil {
-		return User{}, err
-	}
-	idx := find(f.Users, username)
-	if idx < 0 {
-		return User{}, ErrUserNotFound
-	}
-	target := f.Users[idx]
-	if target.Role == RoleAdmin {
-		admins := 0
-		for _, u := range f.Users {
-			if u.Role == RoleAdmin {
-				admins++
-			}
-		}
-		if admins <= 1 {
-			return User{}, ErrLastAdmin
-		}
-	}
-	f.Users = append(f.Users[:idx], f.Users[idx+1:]...)
-	if err := save(dir, f); err != nil {
-		return User{}, err
-	}
-	return target, nil
+	return current, nil
 }

@@ -3,7 +3,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="csrf-token" content="{{.CSRF}}">
   <title>{{.Title}} – File Cloud</title>
-  <link rel="stylesheet" href="/static/app.css?v=1.2.2">
+  <link rel="stylesheet" href="/static/app.css?v=1.3.0">
 {{end}}
 
 {{define "topbar"}}
@@ -13,7 +13,6 @@
       {{if .Username}}
       <nav class="nav" aria-label="Hauptnavigation">
         <a href="/">Dateien</a>
-        {{if .IsAdmin}}<a href="/admin">Verwaltung</a>{{end}}
       </nav>
       <div class="account">
         <span class="who">{{.Username}}</span>
@@ -27,7 +26,7 @@
 {{end}}
 
 {{define "foot"}}
-  <script src="/static/app.js?v=1.2.2" defer></script>
+  <script src="/static/app.js?v=1.3.0" defer></script>
 </body>
 </html>
 {{end}}

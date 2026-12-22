@@ -37,9 +37,17 @@ const (
 	maxFormOverhead = 4 << 20
 )
 
+const (
+	noAccessMessage         = "Kein Zugriff auf dieses Modul."
+	usersUnavailableMessage = "Die Benutzerliste von OldPC2Cloud ist nicht verfügbar."
+)
+
 // Options steuert den Server. Nullwerte bedeuten: Standard verwenden.
+// UsersPath ist nur für Tests gedacht; im Betrieb gilt der feste Pfad
+// /var/lib/oldpc2cloud/users.json und nicht die Modul-Konfiguration.
 type Options struct {
 	DataDir             string
+	UsersPath           string
 	Now                 func() time.Time
 	LoginMaxFailures    int
 	LoginBlock          time.Duration
@@ -118,7 +126,7 @@ func New(cfg *config.Store, opts Options) (*Server, error) {
 		cfg:             cfg,
 		logger:          opts.Logger,
 		dataDirOverride: override,
-		users:           users.NewStore(),
+		users:           users.NewStore(opts.UsersPath),
 		sessions:        newStoredSessionStore(opts.SessionTTL, opts.Now, opts.Logger),
 		loginLimiter:    newLoginLimiter(opts.LoginMaxFailures, opts.LoginBlock, opts.Now),
 		uploadLimiter:   newUploadLimiter(opts.UploadRatePerMinute, opts.UploadBurst, opts.Now),
@@ -133,7 +141,6 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.handleIndex)
 	mux.HandleFunc("GET /files", s.handleFilesPage)
-	mux.HandleFunc("GET /admin", s.handleAdminPage)
 	mux.HandleFunc("/api/", s.handleAPI)
 	mux.HandleFunc("/api", func(w http.ResponseWriter, r *http.Request) {
 		s.apiError(w, http.StatusNotFound, "Nicht gefunden.")
@@ -241,25 +248,41 @@ func cookieToken(r *http.Request) string {
 	return c.Value
 }
 
-func (s *Server) authenticate(r *http.Request, cfg config.Config) (users.User, session, string, bool) {
+// authenticate prüft die Sitzung und liest den Benutzer bei jeder Anfrage neu
+// aus der gemeinsamen Liste. Ein gelöschter Benutzer oder ein Benutzer ohne
+// Zugriff auf file-cloud wird sofort abgemeldet (403), und seine Sitzungen
+// werden verworfen.
+func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, cfg config.Config) (users.User, session, string, *httpErr) {
 	token := cookieToken(r)
 	if token == "" {
-		return users.User{}, session{}, "", false
+		return users.User{}, session{}, "", errUnauthorized("Bitte melde dich an.")
 	}
 	dir := s.dataDir(cfg)
 	sess, ok := s.sessions.Get(dir, token)
 	if !ok {
-		return users.User{}, session{}, "", false
+		return users.User{}, session{}, "", errUnauthorized("Bitte melde dich an.")
 	}
-	u, err := s.users.Get(dir, sess.Username)
+	u, err := s.users.Find(sess.Username)
 	if err != nil {
-		if !errors.Is(err, users.ErrUserNotFound) {
+		switch {
+		case errors.Is(err, users.ErrUserNotFound):
+			s.sessions.DeleteUser(dir, sess.Username)
+			clearSessionCookie(w, r)
+			return users.User{}, session{}, "", errForbidden(noAccessMessage)
+		case errors.Is(err, users.ErrUnavailable), errors.Is(err, users.ErrInvalidFile):
+			s.logger.Printf("Benutzerliste konnte nicht gelesen werden: %v", err)
+			return users.User{}, session{}, "", &httpErr{http.StatusInternalServerError, usersUnavailableMessage}
+		default:
 			s.logger.Printf("Benutzer konnte nicht geladen werden: %v", err)
+			return users.User{}, session{}, "", &httpErr{http.StatusInternalServerError, usersUnavailableMessage}
 		}
-		s.sessions.Delete(token)
-		return users.User{}, session{}, "", false
 	}
-	return u, sess, token, true
+	if !u.Allowed(users.ModuleID) {
+		s.sessions.DeleteUser(dir, sess.Username)
+		clearSessionCookie(w, r)
+		return users.User{}, session{}, "", errForbidden(noAccessMessage)
+	}
+	return u, sess, token, nil
 }
 
 // isHTTPS erkennt eine direkte TLS-Verbindung oder einen TLS-Proxy.
@@ -421,7 +444,7 @@ func (s *Server) resolveScope(cfg config.Config, actor *users.User, scope string
 		if actor == nil {
 			return scopeAccess{}, errUnauthorized("Bitte melde dich an.")
 		}
-		if actor.Role != users.RoleAdmin {
+		if !actor.IsAdmin() {
 			return scopeAccess{}, errForbidden("Kein Zugriff auf fremde private Ordner.")
 		}
 		target := strings.TrimPrefix(scope, "user:")

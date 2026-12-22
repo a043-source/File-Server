@@ -7,10 +7,8 @@ import (
 	"math"
 	"mime"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/a043-source/file-cloud/internal/config"
 	"github.com/a043-source/file-cloud/internal/storage"
@@ -21,8 +19,6 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/api/login":
 		s.apiLogin(w, r)
-	case "/api/setup":
-		s.apiSetup(w, r)
 	case "/api/logout":
 		s.apiLogout(w, r)
 	case "/api/me":
@@ -39,14 +35,6 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request) {
 		s.apiRename(w, r)
 	case "/api/delete":
 		s.apiDelete(w, r)
-	case "/api/admin/users":
-		s.apiAdminUsers(w, r)
-	case "/api/admin/users/password":
-		s.apiAdminSetPassword(w, r)
-	case "/api/admin/users/delete":
-		s.apiAdminDeleteUser(w, r)
-	case "/api/admin/kept-folders/delete":
-		s.apiAdminDeleteKeptFolder(w, r)
 	default:
 		s.apiError(w, http.StatusNotFound, "Nicht gefunden.")
 	}
@@ -80,15 +68,19 @@ func (s *Server) apiLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	u, err := s.users.Authenticate(dir, req.Username, req.Password)
+	u, err := s.users.Authenticate(req.Username, req.Password)
 	if err != nil {
-		if errors.Is(err, users.ErrInvalidCredentials) {
+		switch {
+		case errors.Is(err, users.ErrInvalidCredentials):
 			s.loginLimiter.Fail(key)
 			s.apiError(w, http.StatusUnauthorized, "Benutzername oder Passwort ist falsch.")
-			return
+		case errors.Is(err, users.ErrNoAccess):
+			s.loginLimiter.Reset(key)
+			s.apiError(w, http.StatusForbidden, noAccessMessage)
+		default:
+			s.logger.Printf("Anmeldung fehlgeschlagen: %v", err)
+			s.apiError(w, http.StatusInternalServerError, usersUnavailableMessage)
 		}
-		s.logger.Printf("Anmeldung fehlgeschlagen: %v", err)
-		s.apiError(w, http.StatusInternalServerError, "Interner Fehler.")
 		return
 	}
 	s.loginLimiter.Reset(key)
@@ -107,56 +99,15 @@ func (s *Server) apiLogin(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) apiSetup(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		methodNotAllowed(w, http.MethodPost)
-		return
-	}
-	cfg := s.cfg.Current()
-	dir := s.dataDir(cfg)
-
-	var req struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-	}
-	if e := decodeJSONBody(w, r, &req); e != nil {
-		s.writeHTTPErr(w, e)
-		return
-	}
-
-	u, err := s.users.CreateFirst(dir, req.Username, req.Password)
-	if err != nil {
-		s.userError(w, err)
-		return
-	}
-	if _, err := storage.EnsurePrivate(dir, u.Username); err != nil {
-		s.logger.Printf("Privater Ordner des ersten Administrators konnte nicht angelegt werden: %v", err)
-		s.userError(w, err)
-		return
-	}
-	token, sess, err := s.sessions.Create(dir, u.Username)
-	if err != nil {
-		s.logger.Printf("Sitzung konnte nicht angelegt werden: %v", err)
-		s.apiError(w, http.StatusInternalServerError, "Interner Fehler.")
-		return
-	}
-	setSessionCookie(w, r, token)
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"username":   u.Username,
-		"role":       u.Role,
-		"csrf_token": sess.CSRF,
-	})
-}
-
 func (s *Server) apiLogout(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		methodNotAllowed(w, http.MethodPost)
 		return
 	}
 	cfg := s.cfg.Current()
-	_, sess, token, ok := s.authenticate(r, cfg)
-	if !ok {
-		s.apiError(w, http.StatusUnauthorized, "Bitte melde dich an.")
+	_, sess, token, e := s.authenticate(w, r, cfg)
+	if e != nil {
+		s.writeHTTPErr(w, e)
 		return
 	}
 	if !csrfValid(r, sess) {
@@ -174,9 +125,9 @@ func (s *Server) apiMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := s.cfg.Current()
-	u, sess, _, ok := s.authenticate(r, cfg)
-	if !ok {
-		s.apiError(w, http.StatusUnauthorized, "Bitte melde dich an.")
+	u, sess, _, e := s.authenticate(w, r, cfg)
+	if e != nil {
+		s.writeHTTPErr(w, e)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -187,9 +138,9 @@ func (s *Server) apiMe(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) requireActor(w http.ResponseWriter, r *http.Request, cfg config.Config) (users.User, session, bool) {
-	u, sess, _, ok := s.authenticate(r, cfg)
-	if !ok {
-		s.apiError(w, http.StatusUnauthorized, "Bitte melde dich an.")
+	u, sess, _, e := s.authenticate(w, r, cfg)
+	if e != nil {
+		s.writeHTTPErr(w, e)
 		return users.User{}, session{}, false
 	}
 	return u, sess, true
@@ -201,19 +152,6 @@ func (s *Server) requireCSRF(w http.ResponseWriter, r *http.Request, sess sessio
 		return false
 	}
 	return true
-}
-
-func (s *Server) requireAdmin(w http.ResponseWriter, r *http.Request, cfg config.Config) (users.User, session, bool) {
-	u, sess, _, ok := s.authenticate(r, cfg)
-	if !ok {
-		s.apiError(w, http.StatusUnauthorized, "Bitte melde dich an.")
-		return users.User{}, session{}, false
-	}
-	if u.Role != users.RoleAdmin {
-		s.apiError(w, http.StatusForbidden, "Diese Funktion ist nur für Administratoren.")
-		return users.User{}, session{}, false
-	}
-	return u, sess, true
 }
 
 func (s *Server) apiFiles(w http.ResponseWriter, r *http.Request) {
@@ -228,8 +166,11 @@ func (s *Server) serveFileList(w http.ResponseWriter, r *http.Request, scope, pa
 	}
 	cfg := s.cfg.Current()
 	var actor *users.User
-	if u, _, _, ok := s.authenticate(r, cfg); ok {
+	if u, _, _, e := s.authenticate(w, r, cfg); e == nil {
 		actor = &u
+	} else if e.status != http.StatusUnauthorized {
+		s.writeHTTPErr(w, e)
+		return
 	}
 	access, e := s.resolveScope(cfg, actor, scope, false)
 	if e != nil {
@@ -254,8 +195,11 @@ func (s *Server) apiDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg := s.cfg.Current()
 	var actor *users.User
-	if u, _, _, ok := s.authenticate(r, cfg); ok {
+	if u, _, _, e := s.authenticate(w, r, cfg); e == nil {
 		actor = &u
+	} else if e.status != http.StatusUnauthorized {
+		s.writeHTTPErr(w, e)
+		return
 	}
 	q := r.URL.Query()
 	access, e := s.resolveScope(cfg, actor, q.Get("scope"), false)
@@ -511,319 +455,6 @@ func (s *Server) apiDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := storage.Delete(access.root, req.Path); err != nil {
-		s.storageError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-func (s *Server) userError(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, users.ErrInvalidUsername):
-		s.apiError(w, http.StatusBadRequest, "Der Benutzername muss 2 bis 32 Zeichen haben: Kleinbuchstaben, Ziffern, Bindestrich, Unterstrich oder Punkt. Er darf nicht mit einem Punkt beginnen.")
-	case errors.Is(err, users.ErrInvalidPassword):
-		s.apiError(w, http.StatusBadRequest, "Das Passwort muss mindestens 8 Zeichen haben (höchstens 72 Byte).")
-	case errors.Is(err, users.ErrInvalidRole):
-		s.apiError(w, http.StatusBadRequest, "Die Rolle muss admin oder user sein.")
-	case errors.Is(err, users.ErrUserExists):
-		s.apiError(w, http.StatusConflict, "Diesen Benutzernamen gibt es schon.")
-	case errors.Is(err, users.ErrUsersExist):
-		s.apiError(w, http.StatusConflict, "Es gibt bereits Benutzer.")
-	case errors.Is(err, users.ErrUserNotFound):
-		s.apiError(w, http.StatusNotFound, "Benutzer nicht gefunden.")
-	case errors.Is(err, users.ErrLastAdmin):
-		s.apiError(w, http.StatusConflict, "Der letzte Administrator kann nicht gelöscht werden.")
-	case errors.Is(err, users.ErrInvalidCredentials):
-		s.apiError(w, http.StatusUnauthorized, "Benutzername oder Passwort ist falsch.")
-	default:
-		s.logger.Printf("Benutzerverwaltung fehlgeschlagen: %v", err)
-		s.apiError(w, http.StatusInternalServerError, "Interner Fehler.")
-	}
-}
-
-type adminUserView struct {
-	Username      string     `json:"username"`
-	Role          users.Role `json:"role"`
-	CreatedAt     time.Time  `json:"created_at"`
-	PrivateSize   *int64     `json:"private_size"`
-	PrivateExists bool       `json:"private_exists"`
-}
-
-type keptFolderView struct {
-	Username string `json:"username"`
-	Size     int64  `json:"size"`
-}
-
-type adminUsersResponse struct {
-	Users       []adminUserView  `json:"users"`
-	KeptFolders []keptFolderView `json:"kept_folders"`
-}
-
-func (s *Server) apiAdminUsers(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:
-		s.apiAdminListUsers(w, r)
-	case http.MethodPost:
-		s.apiAdminCreateUser(w, r)
-	default:
-		methodNotAllowed(w, "GET, POST")
-	}
-}
-
-func (s *Server) apiAdminListUsers(w http.ResponseWriter, r *http.Request) {
-	cfg := s.cfg.Current()
-	actor, _, ok := s.requireAdmin(w, r, cfg)
-	if !ok {
-		return
-	}
-	dir := s.dataDir(cfg)
-	all, err := s.users.List(dir)
-	if err != nil {
-		s.logger.Printf("Benutzerliste konnte nicht geladen werden: %v", err)
-		s.apiError(w, http.StatusInternalServerError, "Interner Fehler.")
-		return
-	}
-
-	resp := adminUsersResponse{
-		Users:       make([]adminUserView, 0, len(all)),
-		KeptFolders: []keptFolderView{},
-	}
-	known := make(map[string]bool, len(all))
-	for _, u := range all {
-		known[u.Username] = true
-		view := adminUserView{Username: u.Username, Role: u.Role, CreatedAt: u.CreatedAt}
-		// Private Ordner anderer sind nur sichtbar, wenn admin_can_see_private true ist.
-		if cfg.AdminCanSeePrivate || u.Username == actor.Username {
-			root, err := storage.PrivateRoot(dir, u.Username)
-			if err != nil {
-				s.storageError(w, err)
-				return
-			}
-			size, exists, err := storage.DirSize(root)
-			if err != nil {
-				s.storageError(w, err)
-				return
-			}
-			view.PrivateExists = exists
-			if exists {
-				sz := size
-				view.PrivateSize = &sz
-			}
-		}
-		resp.Users = append(resp.Users, view)
-	}
-
-	if cfg.AdminCanSeePrivate {
-		names, err := storage.PrivateFolders(dir)
-		if err != nil {
-			s.storageError(w, err)
-			return
-		}
-		for _, name := range names {
-			if known[name] || users.ValidateUsername(name) != nil {
-				continue
-			}
-			root, err := storage.PrivateRoot(dir, name)
-			if err != nil {
-				continue
-			}
-			size, exists, err := storage.DirSize(root)
-			if err != nil {
-				s.storageError(w, err)
-				return
-			}
-			if exists {
-				resp.KeptFolders = append(resp.KeptFolders, keptFolderView{Username: name, Size: size})
-			}
-		}
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) apiAdminCreateUser(w http.ResponseWriter, r *http.Request) {
-	cfg := s.cfg.Current()
-	_, sess, ok := s.requireAdmin(w, r, cfg)
-	if !ok {
-		return
-	}
-	if !s.requireCSRF(w, r, sess) {
-		return
-	}
-	var req struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-		Role     string `json:"role"`
-	}
-	if e := decodeJSONBody(w, r, &req); e != nil {
-		s.writeHTTPErr(w, e)
-		return
-	}
-	role := req.Role
-	if role == "" {
-		role = string(users.RoleUser)
-	}
-	dir := s.dataDir(cfg)
-	u, err := s.users.Create(dir, req.Username, req.Password, role)
-	if err != nil {
-		s.userError(w, err)
-		return
-	}
-	if _, err := storage.EnsurePrivate(dir, u.Username); err != nil {
-		s.logger.Printf("Privater Ordner konnte nicht angelegt werden: %v", err)
-		if _, rollbackErr := s.users.Delete(dir, u.Username); rollbackErr != nil {
-			s.logger.Printf("Benutzer konnte nach Fehler nicht zurückgenommen werden: %v", rollbackErr)
-		}
-		s.apiError(w, http.StatusInternalServerError, "Interner Fehler.")
-		return
-	}
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"username":   u.Username,
-		"role":       u.Role,
-		"created_at": u.CreatedAt,
-	})
-}
-
-func (s *Server) apiAdminSetPassword(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		methodNotAllowed(w, http.MethodPost)
-		return
-	}
-	cfg := s.cfg.Current()
-	_, sess, ok := s.requireAdmin(w, r, cfg)
-	if !ok {
-		return
-	}
-	if !s.requireCSRF(w, r, sess) {
-		return
-	}
-	var req struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-	}
-	if e := decodeJSONBody(w, r, &req); e != nil {
-		s.writeHTTPErr(w, e)
-		return
-	}
-	dir := s.dataDir(cfg)
-	if _, err := s.users.SetPassword(dir, req.Username, req.Password); err != nil {
-		s.userError(w, err)
-		return
-	}
-	// Nach einer Passwortänderung sind alle alten Sitzungen dieser Person ungültig.
-	s.sessions.DeleteUser(dir, req.Username)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-func (s *Server) apiAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		methodNotAllowed(w, http.MethodPost)
-		return
-	}
-	cfg := s.cfg.Current()
-	_, sess, ok := s.requireAdmin(w, r, cfg)
-	if !ok {
-		return
-	}
-	if !s.requireCSRF(w, r, sess) {
-		return
-	}
-	var req struct {
-		Username     string `json:"username"`
-		DeleteFolder bool   `json:"delete_folder"`
-	}
-	if e := decodeJSONBody(w, r, &req); e != nil {
-		s.writeHTTPErr(w, e)
-		return
-	}
-	dir := s.dataDir(cfg)
-	if _, err := s.users.Delete(dir, req.Username); err != nil {
-		s.userError(w, err)
-		return
-	}
-	// Ein gelöschter Benutzer verliert sofort alle Sitzungen.
-	s.sessions.DeleteUser(dir, req.Username)
-
-	folderDeleted := false
-	if req.DeleteFolder {
-		root, err := storage.PrivateRoot(dir, req.Username)
-		if err == nil {
-			err = storage.DeleteRoot(root)
-		}
-		if err != nil {
-			s.logger.Printf("Privater Ordner eines gelöschten Benutzers konnte nicht gelöscht werden: %v", err)
-		} else {
-			folderDeleted = true
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "folder_deleted": folderDeleted})
-}
-
-func (s *Server) apiAdminDeleteKeptFolder(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		methodNotAllowed(w, http.MethodPost)
-		return
-	}
-	cfg := s.cfg.Current()
-	_, sess, ok := s.requireAdmin(w, r, cfg)
-	if !ok {
-		return
-	}
-	if !s.requireCSRF(w, r, sess) {
-		return
-	}
-	if !cfg.AdminCanSeePrivate {
-		s.apiError(w, http.StatusForbidden, "Private Ordner anderer sind ausgeblendet.")
-		return
-	}
-	var req struct {
-		Username string `json:"username"`
-	}
-	if e := decodeJSONBody(w, r, &req); e != nil {
-		s.writeHTTPErr(w, e)
-		return
-	}
-	if err := users.ValidateUsername(req.Username); err != nil {
-		s.apiError(w, http.StatusBadRequest, "Ungültiger Benutzername.")
-		return
-	}
-	dir := s.dataDir(cfg)
-	if _, err := s.users.Get(dir, req.Username); err == nil {
-		s.apiError(w, http.StatusConflict, "Für diesen Namen gibt es noch ein Benutzerkonto.")
-		return
-	} else if !errors.Is(err, users.ErrUserNotFound) {
-		s.logger.Printf("Benutzerprüfung fehlgeschlagen: %v", err)
-		s.apiError(w, http.StatusInternalServerError, "Interner Fehler.")
-		return
-	}
-	if err := storage.EnsureBase(dir); err != nil {
-		s.logger.Printf("Cloud-Ordner konnten nicht angelegt werden: %v", err)
-		s.apiError(w, http.StatusInternalServerError, "Interner Fehler.")
-		return
-	}
-	root, err := storage.SafeJoin(storage.PrivateBase(dir), req.Username)
-	if err != nil {
-		s.storageError(w, err)
-		return
-	}
-	info, err := os.Lstat(root)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			s.apiError(w, http.StatusNotFound, "Ordner nicht gefunden.")
-			return
-		}
-		s.logger.Printf("Aufbewahrter Ordner konnte nicht geprüft werden: %v", err)
-		s.apiError(w, http.StatusInternalServerError, "Interner Fehler.")
-		return
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		s.storageError(w, storage.ErrSymlink)
-		return
-	}
-	if !info.IsDir() {
-		s.apiError(w, http.StatusNotFound, "Ordner nicht gefunden.")
-		return
-	}
-	if err := storage.DeleteRoot(root); err != nil {
 		s.storageError(w, err)
 		return
 	}

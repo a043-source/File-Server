@@ -11,7 +11,6 @@ import (
 type pageData struct {
 	Title          string
 	Username       string
-	IsAdmin        bool
 	CSRF           string
 	PublicReadOnly bool
 	Scope          string
@@ -42,32 +41,34 @@ func (s *Server) renderError(w http.ResponseWriter, status int, message string) 
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	cfg := s.cfg.Current()
-	dir := s.dataDir(cfg)
-	hasUsers, err := s.users.HasUsers(dir)
-	if err != nil {
-		s.logger.Printf("Benutzerdatei konnte nicht gelesen werden: %v", err)
-		s.renderError(w, http.StatusInternalServerError, "Interner Fehler.")
-		return
-	}
-	if !hasUsers {
-		s.render(w, http.StatusOK, "setup.html", pageData{
-			Title:          "Erster Administrator",
-			PublicReadOnly: cfg.PublicReadOnly,
-		})
-		return
-	}
-	u, sess, _, ok := s.authenticate(r, cfg)
-	if !ok {
-		s.render(w, http.StatusOK, "login.html", pageData{
-			Title:          "Anmelden",
-			PublicReadOnly: cfg.PublicReadOnly,
-		})
+	u, sess, _, e := s.authenticate(w, r, cfg)
+	if e != nil {
+		switch e.status {
+		case http.StatusUnauthorized:
+			// Ohne gültige Benutzerliste ist keine Anmeldung möglich.
+			if _, err := s.users.Load(); err != nil {
+				s.logger.Printf("Benutzerliste konnte nicht gelesen werden: %v", err)
+				s.renderError(w, http.StatusInternalServerError, usersUnavailableMessage)
+				return
+			}
+			s.render(w, http.StatusOK, "login.html", pageData{
+				Title:          "Anmelden",
+				PublicReadOnly: cfg.PublicReadOnly,
+			})
+		case http.StatusForbidden:
+			s.render(w, http.StatusForbidden, "login.html", pageData{
+				Title:          "Anmelden",
+				PublicReadOnly: cfg.PublicReadOnly,
+				Message:        e.message,
+			})
+		default:
+			s.renderError(w, e.status, e.message)
+		}
 		return
 	}
 	s.render(w, http.StatusOK, "files.html", pageData{
 		Title:          "Meine Dateien",
 		Username:       u.Username,
-		IsAdmin:        u.Role == users.RoleAdmin,
 		CSRF:           sess.CSRF,
 		PublicReadOnly: cfg.PublicReadOnly,
 		Scope:          "shared",
@@ -87,9 +88,12 @@ func (s *Server) handleFilesPage(w http.ResponseWriter, r *http.Request) {
 
 	var actor *users.User
 	csrf := ""
-	if u, sess, _, ok := s.authenticate(r, cfg); ok {
+	if u, sess, _, e := s.authenticate(w, r, cfg); e == nil {
 		actor = &u
 		csrf = sess.CSRF
+	} else if e.status != http.StatusUnauthorized {
+		s.renderError(w, e.status, e.message)
+		return
 	}
 
 	access, e := s.resolveScope(cfg, actor, scope, false)
@@ -113,7 +117,6 @@ func (s *Server) handleFilesPage(w http.ResponseWriter, r *http.Request) {
 	data := pageData{
 		Title:          title,
 		Username:       "",
-		IsAdmin:        false,
 		CSRF:           csrf,
 		PublicReadOnly: cfg.PublicReadOnly,
 		Scope:          access.scope,
@@ -121,7 +124,6 @@ func (s *Server) handleFilesPage(w http.ResponseWriter, r *http.Request) {
 	}
 	if actor != nil {
 		data.Username = actor.Username
-		data.IsAdmin = actor.Role == users.RoleAdmin
 		// Auf der eigenen Seite bekommt die Person oben ihren Ordner mit dem privaten Zeug.
 		if access.scope == "shared" {
 			data.Start = true
@@ -136,26 +138,6 @@ func (s *Server) handleFilesPage(w http.ResponseWriter, r *http.Request) {
 		data.MyFolderLabel = access.targetUser
 	}
 	s.render(w, http.StatusOK, "files.html", data)
-}
-
-func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
-	cfg := s.cfg.Current()
-	u, sess, _, ok := s.authenticate(r, cfg)
-	if !ok {
-		s.renderError(w, http.StatusForbidden, "Bitte melde dich als Administrator an.")
-		return
-	}
-	if u.Role != users.RoleAdmin {
-		s.renderError(w, http.StatusForbidden, "Diese Seite ist nur für Administratoren.")
-		return
-	}
-	s.render(w, http.StatusOK, "admin.html", pageData{
-		Title:          "Verwaltung",
-		Username:       u.Username,
-		IsAdmin:        true,
-		CSRF:           sess.CSRF,
-		PublicReadOnly: cfg.PublicReadOnly,
-	})
 }
 
 func (s *Server) handleNotFound(w http.ResponseWriter, r *http.Request) {
